@@ -1,0 +1,269 @@
+//! Chrome extensions: fetching one from the Chrome Web Store, unpacking it and reading its manifest.
+//! WebView2 runs them; this module only prepares the folder it loads them from.
+use crate::store::host;
+use serde_json::Value;
+use std::{fs, os::windows::process::CommandExt, path::{Path, PathBuf}, process::Command, sync::Mutex};
+use windows::{Win32::System::Com::Urlmon::URLDownloadToFileW, core::HSTRING};
+
+/// An extension the user has installed.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Installed {
+    pub id: String,
+    pub name: String,
+    pub dir: PathBuf,
+    pub on: bool,
+}
+
+/// An extension that is unpacked and waiting for the user to say yes.
+pub struct Offer {
+    pub dir: PathBuf,
+    pub name: String,
+    /// What it asks to be allowed to do, in words.
+    pub wants: String,
+}
+
+/// Filled by the download thread, emptied by the window when it is told to look.
+pub static OFFERS: Mutex<Vec<Result<Offer, String>>> = Mutex::new(Vec::new());
+
+/// Folder our own copies live in. Folders the user picked themselves are never in here.
+pub fn home(data: &Path) -> PathBuf {
+    data.join("extensions")
+}
+
+/// The extension a page of the Chrome or Edge store is about.
+pub fn store_id(url: &str) -> Option<&str> {
+    let path = &url[..url.find(['?', '#']).unwrap_or(url.len())];
+    let store = host(url) == "chromewebstore.google.com" || (host(url) == "chrome.google.com" && path.contains("/webstore/"));
+    // the reviews and support pages have another part after the id
+    let store = store || host(url) == "microsoftedge.microsoft.com" && path.contains("/addons/");
+    let id = path.split_once("/detail/")?.1.split('/').find(|p| p.len() == 32 && p.bytes().all(|b| (b'a'..=b'p').contains(&b)))?;
+    (store && url.starts_with("https://")).then_some(id)
+}
+
+/// The zip archive inside a .crx file.
+/// shortcut: the signature is not checked, HTTPS from Google or Microsoft is what vouches for the file; check it
+/// before ever accepting a .crx from anywhere else
+fn zip_part(crx: &[u8]) -> Option<&[u8]> {
+    let word = |at: usize| crx.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    if crx.get(..4)? != b"Cr24" || word(4)? != 3 {
+        return None;
+    }
+    crx.get(word(8)?.checked_add(12)?..).filter(|z| z.starts_with(b"PK"))
+}
+
+/// Where a store hands out extensions; `what` is "redirect" for the file or "updatecheck" for its version.
+fn store_url(edge: bool, what: &str, id: &str, engine_version: &str) -> String {
+    let at = if edge { "https://edge.microsoft.com/extensionwebstorebase/v1/crx" } else { "https://clients2.google.com/service/update2/crx" };
+    format!("{at}?response={what}&prodversion={engine_version}&acceptformat=crx3&x=id%3D{id}%26v%3D0.0.0.1%26uc")
+}
+
+/// Whether the copy in this folder came from the Edge store.
+pub fn from_edge(dir: &Path) -> bool {
+    json(dir.join("manifest.json")).is_some_and(|m| m["update_url"].as_str().is_some_and(|u| host(u) == "edge.microsoft.com"))
+}
+
+/// The version in a store's answer: <updatecheck status="ok" ... version="1.2.3"/>.
+fn offered(answer: &str) -> Option<&str> {
+    let tag = answer.split_once("<updatecheck ")?.1.split('>').next()?;
+    tag.split_once(" version=\"")?.1.split('"').next()
+}
+
+fn newer(a: &str, than: &str) -> bool {
+    let parts = |v: &str| { let mut p: Vec<u32> = v.split('.').map(|n| n.parse().unwrap_or(0)).collect(); p.resize(4, 0); p };
+    parts(a) > parts(than)
+}
+
+/// Copies of ours that have a newer version in their store: fetched, and whether they want no more than before.
+pub fn updates(data: &Path, ids: Vec<String>, engine_version: &str) -> Vec<(Offer, bool)> {
+    ids.into_iter().filter_map(|id| {
+        let dir = home(data).join(&id);
+        let edge = from_edge(&dir);
+        let answer = crate::update::fetch(&store_url(edge, "updatecheck", &id, engine_version), 30)?;
+        if !newer(offered(&String::from_utf8_lossy(&answer))?, &version(&dir)?) {
+            return None;
+        }
+        let new = fetch(data, &id, engine_version, edge).ok()?;
+        let same = inspect(&dir).is_ok_and(|old| old.wants == new.wants);
+        Some((new, same))
+    }).collect()
+}
+
+/// Download and unpack from a store. Slow, so not for the window's own thread.
+pub fn fetch(data: &Path, id: &str, engine_version: &str, edge: bool) -> Result<Offer, String> {
+    let home = home(data);
+    let (dir, file) = (home.join(format!("{id}.new")), home.join(format!("{id}.tmp")));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let url = store_url(edge, "redirect", id, engine_version);
+    let got = unsafe { URLDownloadToFileW(None, &HSTRING::from(url), &HSTRING::from(file.as_path()), 0, None) };
+    let crx = got.ok().and_then(|_| fs::read(&file).ok()).unwrap_or_default();
+    let zip = zip_part(&crx).ok_or("The store did not offer this extension for download.")?;
+    fs::write(&file, zip).map_err(|e| e.to_string())?;
+    // Windows' own tar reads zip files and refuses paths that point outside the folder
+    let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32\\tar.exe");
+    let ok = Command::new(tar).arg("-xf").arg(&file).arg("-C").arg(&dir).creation_flags(0x0800_0000).status();
+    let _ = fs::remove_file(&file);
+    if !ok.is_ok_and(|s| s.success()) {
+        let _ = fs::remove_dir_all(&dir);
+        return Err("The extension could not be unpacked.".into());
+    }
+    // the store's own signature folder: WebView2 rejects names that start with an underscore
+    let _ = fs::remove_dir_all(dir.join("_metadata"));
+    inspect(&dir).inspect_err(|_| drop(fs::remove_dir_all(&dir)))
+}
+
+fn json(path: PathBuf) -> Option<Value> {
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+/// Read an unpacked extension's manifest.
+pub fn inspect(dir: &Path) -> Result<Offer, String> {
+    let m = json(dir.join("manifest.json")).ok_or("This folder has no readable manifest.json, so it isn't an extension.")?;
+    let name = name(dir, &m);
+    if m["theme"].is_object() {
+        return Err(format!("\"{name}\" is a Chrome theme. Aqualite can only add extensions."));
+    }
+    if m["manifest_version"] != 3 {
+        return Err(format!("\"{name}\" uses the old extension format (Manifest V2), which Chromium no longer runs."));
+    }
+    Ok(Offer { dir: dir.into(), name, wants: wants(&m) })
+}
+
+fn name(dir: &Path, m: &Value) -> String {
+    let raw = m["name"].as_str().unwrap_or("Unnamed extension");
+    let translated = raw.strip_prefix("__MSG_").and_then(|k| k.strip_suffix("__")).and_then(|key| {
+        let all = json(dir.join("_locales").join(m["default_locale"].as_str()?).join("messages.json"))?;
+        let (_, entry) = all.as_object()?.iter().find(|(k, _)| k.eq_ignore_ascii_case(key))?;
+        Some(entry["message"].as_str()?.to_string())
+    });
+    translated.unwrap_or_else(|| raw.into()).chars().filter(|c| !c.is_control()).take(80).collect()
+}
+
+/// Chrome doesn't warn about these either.
+const HARMLESS: &[&str] = &["activeTab", "alarms", "contextMenus", "declarativeNetRequest", "declarativeNetRequestWithHostAccess", "idle", "offscreen", "scripting", "sidePanel", "storage", "unlimitedStorage"];
+
+const MEANS: &[(&str, &str)] = &[
+    ("tabs", "See the addresses of your open tabs"),
+    ("webNavigation", "See which pages you visit"),
+    ("history", "Read and change your history"),
+    ("cookies", "Read and change cookies of the sites it can reach"),
+    ("downloads", "Manage your downloads"),
+    ("notifications", "Show notifications"),
+    ("clipboardRead", "Read what you copy"),
+    ("clipboardWrite", "Change what you copied"),
+    ("geolocation", "Know where you are"),
+    ("nativeMessaging", "Talk to programs on this PC"),
+    ("management", "Manage your other extensions"),
+    ("privacy", "Change privacy settings"),
+    ("proxy", "Send your traffic through another server"),
+    ("debugger", "Take full control of pages"),
+    ("userScripts", "Run scripts that you or others give it"),
+];
+
+fn wants(m: &Value) -> String {
+    let list = |v: &Value| v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>();
+    let mut sites = list(&m["host_permissions"]);
+    for script in m["content_scripts"].as_array().into_iter().flatten() {
+        sites.extend(list(&script["matches"]));
+    }
+    let mut uses = list(&m["permissions"]);
+    uses.dedup();
+    let every = |s: &String| s == "<all_urls>" || s.split_once("://").is_some_and(|(_, r)| r.starts_with("*/"));
+    let mut out = String::new();
+    if sites.iter().any(every) {
+        out += "- Read and change everything on every website you visit\n";
+    } else if !sites.is_empty() {
+        sites.sort();
+        sites.dedup();
+        let more = sites.len().saturating_sub(8);
+        sites.truncate(8);
+        out += &format!("- Read and change your data on: {}{}\n", sites.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() });
+    }
+    let (plain, other): (Vec<_>, Vec<_>) = uses.iter().filter(|u| !HARMLESS.contains(&u.as_str())).partition(|u| MEANS.iter().any(|m| m.0 == *u));
+    for u in plain {
+        out += &format!("- {}\n", MEANS.iter().find(|m| m.0 == u).map_or("", |m| m.1));
+    }
+    if !other.is_empty() {
+        out += &format!("- Use these browser features: {}\n", other.into_iter().map(String::as_str).collect::<Vec<_>>().join(", "));
+    }
+    if out.is_empty() { "- Nothing special\n".into() } else { out }
+}
+
+pub fn version(dir: &Path) -> Option<String> {
+    json(dir.join("manifest.json"))?["version"].as_str().map(Into::into)
+}
+
+/// The page to show when the user opens the extension: its pop-up, or else its settings.
+pub fn page(dir: &Path) -> Option<String> {
+    let m = json(dir.join("manifest.json"))?;
+    [&m["action"]["default_popup"], &m["options_ui"]["page"], &m["options_page"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find(|p| !p.is_empty())
+        .map(|p| p.trim_start_matches('/').to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_in_a_store() {
+        let a = r#"<?xml version="1.0"?><gupdate protocol="2.0"><app status="ok"><updatecheck codebase="https://x/y.crx" version="2026.12.1" status="ok"/></app></gupdate>"#;
+        assert_eq!(offered(a), Some("2026.12.1"));
+        assert_eq!(offered(r#"<gupdate version="9"><updatecheck status="noupdate"/></gupdate>"#), None);
+        assert!(newer("1.10", "1.9.9") && !newer("1.2", "1.2.0") && !newer("1.2", "1.3") && newer("2", "1.99.99.99"));
+        let id = "cimighlppcgcoapaliogpjjdehbnofhn";
+        assert_eq!(store_id(&format!("https://microsoftedge.microsoft.com/addons/detail/ublock/{id}")), Some(id));
+    }
+
+    #[test]
+    fn store_pages() {
+        let id = "ddkjiahejlhfcafbddmgiahcphecmpfh";
+        assert_eq!(store_id(&format!("https://chromewebstore.google.com/detail/ublock-origin-lite/{id}?hl=en")), Some(id));
+        assert_eq!(store_id(&format!("https://chrome.google.com/webstore/detail/x/{id}")), Some(id));
+        assert_eq!(store_id(&format!("https://chromewebstore.google.com/detail/x/{id}/reviews")), Some(id));
+        assert_eq!(store_id(&format!("https://evil.com/detail/x/{id}")), None);
+        assert_eq!(store_id(&format!("http://chromewebstore.google.com/detail/x/{id}")), None);
+        assert_eq!(store_id("https://chromewebstore.google.com/category/extensions"), None);
+    }
+
+    #[test]
+    fn plain_words() {
+        let said = wants(&serde_json::json!({"permissions": ["storage", "tabs", "somethingNew"]}));
+        assert_eq!(said, "- See the addresses of your open tabs\n- Use these browser features: somethingNew\n");
+        assert_eq!(wants(&serde_json::json!({"permissions": ["storage"]})), "- Nothing special\n");
+    }
+
+    #[test]
+    fn crx_header() {
+        let mut f = b"Cr24\x03\0\0\0\x02\0\0\0hhPK\x03\x04".to_vec();
+        assert_eq!(zip_part(&f), Some(&b"PK\x03\x04"[..]));
+        f[8] = 0xff;
+        f[11] = 0xff;
+        assert_eq!(zip_part(&f), None);
+        assert_eq!(zip_part(b"<html>"), None);
+        assert_eq!(zip_part(b""), None);
+    }
+
+    #[test]
+    fn manifests() {
+        let dir = std::env::temp_dir().join(format!("aqualite-ext-{}", std::process::id()));
+        fs::create_dir_all(dir.join("_locales/en")).unwrap();
+        let put = |s: &str| fs::write(dir.join("manifest.json"), s).unwrap();
+        fs::write(dir.join("_locales/en/messages.json"), r#"{"AppName":{"message":"Real name"}}"#).unwrap();
+        put(r#"{"manifest_version":3,"name":"__MSG_appname__","default_locale":"en","permissions":["storage"],
+            "content_scripts":[{"matches":["*://*/*"]}],"action":{"default_popup":"/p.html"}}"#);
+        let o = inspect(&dir).ok().unwrap();
+        assert_eq!(o.name, "Real name");
+        assert!(o.wants == "- Read and change everything on every website you visit\n");
+        assert_eq!(page(&dir).as_deref(), Some("p.html"));
+        put(r#"{"manifest_version":2,"name":"Old"}"#);
+        assert!(inspect(&dir).is_err_and(|e| e.contains("Old")));
+        put(r#"{"manifest_version":3,"name":"Pink","theme":{}}"#);
+        assert!(inspect(&dir).is_err_and(|e| e.contains("theme")));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(inspect(&dir).is_err());
+    }
+}

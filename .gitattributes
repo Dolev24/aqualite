@@ -1,0 +1,2 @@
+# Dark Reader reads its lists in the page, and only with these line ends
+src/dark/* text eol=lf

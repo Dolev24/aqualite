@@ -1,0 +1,35 @@
+[package]
+name = "aqualite"
+version = "0.6.2"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Dolev24/aqualite"
+description = "A small, low-memory Windows browser"
+
+[dependencies]
+windows-core = "0.62" # comes with `windows`; its `implement` writes this name
+windows-future = "0.3" # comes with `windows`; only for a type name
+adblock = { version = "0.14.0", features = ["css-validation"] }
+base64 = "0.23.1"
+idna = "1" # comes with `adblock`
+regex = { version = "1", default-features = false, features = ["std"] } # comes with `adblock`
+serde_json = "1"
+webview2-com = "0.39.1"
+
+[dependencies.windows]
+version = "0.62.2"
+features = [
+  "Win32_Foundation", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus",
+  "Win32_Globalization", "ApplicationModel_DataTransfer", "Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Security_Credentials_UI", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_Cryptography_UI", "Win32_System_WinRT", "Win32_Storage_EnhancedStorage", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Recovery", "Win32_System_SystemServices", "Win32_System_Threading",
+  "Win32_UI_Accessibility", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant",
+  "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Registry",
+  "Win32_System_Com_Urlmon", "Win32_System_Time", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
