@@ -683,6 +683,8 @@ pub struct App {
     jobs: Vec<(u8, Job)>,
     panel_jar: u8,
     translating: Option<translate::Translating>,
+    /// A language is being downloaded.
+    fetching: bool,
     /// How many answers "Clear browsing data" still waits for.
     clearing: usize,
     /// What the list box rows stand for, in the same order.
@@ -696,7 +698,7 @@ pub struct App {
     bar_widths: Vec<(Part, i32)>,
     menu: Option<Menu>,
     hover: Option<Part>,
-    /// The part of the window that has the keyboard.
+    /// The part of the window that has the keyboard, by its `lasting` name: tabs move and close meanwhile.
     focus: Option<Part>,
     /// Set while the window is full screen: how to put it back.
     restore: Option<WINDOWPLACEMENT>,
@@ -770,6 +772,19 @@ pub struct App {
     bar_brush: HBRUSH,
 }
 
+impl Drop for App {
+    fn drop(&mut self) {
+        self.free_looks();
+        self.drop_backdrop();
+        for f in self.dark.fonts {
+            let _ = unsafe { DeleteObject(f.into()) };
+        }
+        for t in &self.tabs {
+            let _ = unsafe { DestroyIcon(t.icon) };
+        }
+    }
+}
+
 impl App {
     pub fn new(w: Windows, dir: PathBuf, private: bool, bare: bool) -> Self {
         let mut store = Store::load(dir.clone(), private);
@@ -780,7 +795,7 @@ impl App {
             scroll: Scroll::default(), rects: vec![], room: 0, mouse: POINT::default(), aim: None, news: String::new(), news_button: None, undo: None,
             closed: if private { vec![] } else { store.read("closed.txt") }, notes: if private { vec![] } else { store.read("notes.txt") }, downs: Down::shared(&store),
             store, dir, bare, gone: false, desk: 0, parked: false, backdrop: Default::default(), asked: String::new(), asking: false, engine_words: Default::default(), peeking: false, side_open: false, name: String::new(), applied: Cell::new(0), picked: vec![], drag: None, drop_state: Default::default(), unread: Cell::new(0), engine_fault: String::new(), tabs: vec![], groups: vec![], active: 0, pair: None, first_tab: Cell::new(0), follow: Cell::new(true),
-            panel: View::None, panel_id: web::PANELS + next_id(), panel_shown: false, jobs: vec![], panel_jar: 0, translating: None, clearing: 0, rows: vec![], drops: vec![], update: None, offered: None, bar_widths: vec![], menu: None, hover: None, focus: None, restore: None,
+            panel: View::None, panel_id: web::PANELS + next_id(), panel_shown: false, jobs: vec![], panel_jar: 0, translating: None, fetching: false, clearing: 0, rows: vec![], drops: vec![], update: None, offered: None, bar_widths: vec![], menu: None, hover: None, focus: None, restore: None,
             page_full: false, on_top: false, tab_width: Cell::new(None), drop_mouse: POINT::default(), unfolded: vec![], folder: None,
             clear: [true, true, true, true, false, false], clear_from: 0, permits: vec![], jars: vec![], glass: false, dock: None, dock_wide: 400, site_menu: None, processes: vec![], used: vec![], first_run, last_tabs: vec![], running: false, scale: 100, turned: 0, leaving: false,
             sleep_after: Duration::ZERO, close_after: Duration::ZERO, channels_checked: None, sound: Sound::default(), unmark: None, dark: DarkMenu::default(), theme: look(0, 0, true, false, 0),

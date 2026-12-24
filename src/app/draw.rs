@@ -185,9 +185,7 @@ impl App {
             let dark = BOOL::from(self.theme.dark);
             let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
             let _ = SetWindowTheme(self.scroll_bar, if self.theme.dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, None);
-            for old in [self.font, self.tab, self.front_tab, self.small, self.big, self.clock, self.icons].map(|f| HGDIOBJ(f.0)).into_iter().chain([self.field_brush, self.bar_brush].map(|b| HGDIOBJ(b.0))) {
-                let _ = DeleteObject(old);
-            }
+            self.free_looks();
             let dpi = GetDpiForWindow(self.hwnd) as i32;
             // what has a fixed place can only grow so far
             let font = |size: i32, most: i32, name| CreateFontW(-size * dpi * self.scale.min(most) / 9600, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, name);
@@ -209,6 +207,13 @@ impl App {
         self.measure_bar();
         self.sync_pages(); // for sites that are light or dark
         self.layout();
+    }
+
+    /// Give the fonts and brushes back to Windows.
+    pub(super) fn free_looks(&self) {
+        for old in [self.font, self.tab, self.front_tab, self.small, self.big, self.clock, self.icons].map(|f| HGDIOBJ(f.0)).into_iter().chain([self.field_brush, self.bar_brush].map(|b| HGDIOBJ(b.0))) {
+            let _ = unsafe { DeleteObject(old) };
+        }
     }
 
     pub(super) fn repaint(&self) {
@@ -287,7 +292,7 @@ impl App {
                 fill(dc, r, strip); // only the front tab has a background of its own
             }
             self.draw_part(dc, part, r, tab);
-            if self.focus == Some(part) {
+            if self.focus == Some(self.lasting(part)) {
                 ring(dc, r, p(6), p(2), th.accent_text);
             }
         }

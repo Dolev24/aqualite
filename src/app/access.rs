@@ -63,7 +63,7 @@ pub fn over(hwnd: HWND) {
 
 /// Say that the keyboard went to another part. No `App` may be busy: this asks for its name straight away.
 pub(super) fn moved(hwnd: HWND) {
-    if let Some(Some(part)) = frames::read_at(hwnd, |a| a.focus.map(|p| a.lasting(p))) {
+    if let Some(Some(part)) = frames::read_at(hwnd, |a| a.focus) {
         let piece: IRawElementProviderSimple = Piece(hwnd, part).into();
         let _ = unsafe { UiaRaiseAutomationEvent(&piece, UIA_AutomationFocusChangedEventId) };
     }
@@ -71,7 +71,7 @@ pub(super) fn moved(hwnd: HWND) {
 
 impl App {
     /// The same part with the number of a tab in place of where it is now, which changes.
-    fn lasting(&self, part: Part) -> Part {
+    pub(super) fn lasting(&self, part: Part) -> Part {
         let id = |i: usize| self.tabs.get(i).map_or(0, |t| t.id as usize);
         match part {
             Part::Tab(i) => Part::Tab(id(i)),
@@ -79,6 +79,17 @@ impl App {
             Part::Mute(i) => Part::Mute(id(i)),
             p => p,
         }
+    }
+
+    /// Where the part with the keyboard is now.
+    pub(super) fn focused(&self) -> Option<Part> {
+        let at = |id: usize| self.place(id as u32);
+        Some(match self.focus? {
+            Part::Tab(id) => Part::Tab(at(id)?),
+            Part::CloseTab(id) => Part::CloseTab(at(id)?),
+            Part::Mute(id) => Part::Mute(at(id)?),
+            p => p,
+        })
     }
 
     /// What can be told about, and where: its lasting name first. The address is a box, and the buttons of the frame
@@ -115,7 +126,7 @@ impl App {
             Part::Close => SC_CLOSE,
             _ if press => return self.press(part),
             _ => {
-                self.focus = Some(part);
+                self.focus = Some(lasting);
                 let _ = unsafe { SetFocus(Some(self.hwnd)) };
                 self.tell_focus();
                 return self.repaint();
@@ -183,7 +194,7 @@ impl IRawElementProviderFragmentRoot_Impl for Whole_Impl {
         self.child(|a, all| a.part_at(p).map(|p| a.lasting(p)).filter(|p| all.iter().any(|x| x.0 == *p)))
     }
     fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
-        self.child(|a, all| a.focus.map(|p| a.lasting(p)).filter(|p| all.iter().any(|x| x.0 == *p)))
+        self.child(|a, all| a.focus.filter(|p| all.iter().any(|x| x.0 == *p)))
     }
 }
 
@@ -216,7 +227,7 @@ impl IRawElementProviderSimple_Impl for Piece_Impl {
             UIA_NamePropertyId => VARIANT::from(BSTR::from(a.told_name(part))),
             UIA_ControlTypePropertyId => VARIANT::from(if matches!(part, Part::Tab(_)) { UIA_TabItemControlTypeId.0 } else { UIA_ButtonControlTypeId.0 }),
             UIA_IsKeyboardFocusablePropertyId => VARIANT::from(!matches!(part, Part::Min | Part::Max | Part::Close)),
-            UIA_HasKeyboardFocusPropertyId => VARIANT::from(a.focus == Some(part) && unsafe { GetFocus() } == a.hwnd),
+            UIA_HasKeyboardFocusPropertyId => VARIANT::from(a.focus == Some(self.1) && unsafe { GetFocus() } == a.hwnd),
             UIA_IsEnabledPropertyId => VARIANT::from(match part {
                 Part::Back => a.front().is_some_and(Tab::can_go_back),
                 Part::Forward => a.front().is_some_and(|t| t.kind == Kind::Web && t.can_forward),

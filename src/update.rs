@@ -76,7 +76,8 @@ pub fn run() -> Found {
     if good(&exe) {
         return Found::Ready(version); // an earlier check put it in place
     }
-    let fresh = beside(&exe, "new");
+    // a name of its own: a second profile is another process, and could change the file after it was checked
+    let fresh = beside(&exe, &format!("new{}", std::process::id()));
     let failed = if !curl(&format!("{page}/Aqualite.exe"), &fresh) {
         "The new version could not be downloaded."
     } else if !good(&fresh) {
@@ -98,10 +99,17 @@ fn swap(exe: &Path, fresh: &Path) -> std::io::Result<()> {
     fs::rename(fresh, exe).inspect_err(|_| drop(fs::rename(&old, exe)))
 }
 
+/// Downloads that were cut off. Those of another process that is still at it are among them, but Windows keeps an open file.
+fn unfinished(exe: &Path) -> Vec<PathBuf> {
+    let ours = |f: &PathBuf| f.file_stem() == exe.file_stem() && f.extension().and_then(|e| e.to_str()?.strip_prefix("new")).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+    exe.parent().and_then(|d| fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|f| f.path()).filter(ours).collect()
+}
+
 /// Delete what earlier updates left behind. A file that is still running stays until next time.
 pub fn tidy() {
     if let Ok(exe) = std::env::current_exe() {
         (0..5).for_each(|i| drop(fs::remove_file(beside(&exe, &format!("old{i}")))));
+        unfinished(&exe).iter().for_each(|f| drop(fs::remove_file(f)));
     }
 }
 
@@ -144,6 +152,10 @@ mod tests {
             swap(&exe, &fresh).unwrap();
             assert_eq!(fs::read_to_string(&exe).unwrap(), v);
         }
+        ["a.new", "a.new12", "a.news", "a.new1x", "b.new12"].iter().for_each(|f| fs::write(dir.join(f), "").unwrap());
+        let mut left = unfinished(&exe);
+        left.sort();
+        assert_eq!(left, [dir.join("a.new"), dir.join("a.new12")]);
         fs::remove_dir_all(dir).unwrap();
     }
 }

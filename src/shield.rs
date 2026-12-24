@@ -120,6 +120,9 @@ pub struct Shield {
     days: Vec<(u64, u64)>,
 }
 
+/// The longest list of names a page can ask about. Large pages stay far below it.
+const LOOK_MAX: usize = 1_000_000;
+
 thread_local!(static SHIELD: RefCell<Shield> = RefCell::default());
 
 /// The WebView2 event handlers call in here; nothing inside may call back into WebView2.
@@ -470,7 +473,9 @@ impl Shield {
 
     /// A page names classes and ids it uses: the script that hides those known to be ads.
     fn look(&mut self, tab: u32, url: &str, msg: &str) -> Option<String> {
-        let (classes, ids) = serde_json::from_str::<(Vec<String>, Vec<String>)>(msg.strip_prefix("aqualite-look")?).ok()?;
+        // a page can send this itself. Sets, because the engine answers a name as often as it is there
+        let msg = msg.strip_prefix("aqualite-look").filter(|m| m.len() <= LOOK_MAX)?;
+        let (classes, ids) = serde_json::from_str::<(HashSet<String>, HashSet<String>)>(msg).ok()?;
         if !url.starts_with("http") || !self.is_on(url) || self.is_free(tab) {
             return None;
         }
@@ -696,7 +701,10 @@ mod tests {
         assert!(frame.contains(".promo") && !frame.contains("data-ad]") && frame.contains("generic=false"));
         let js = s.look(1, "https://news.com/", r#"aqualite-look[["x","fine"],["side"]]"#).unwrap();
         assert!(js.contains("#side{") && !js.contains("fine"));
-        for nothing in [r#"aqualite-look[["x"],[]]"#, "aqualite-look{", "hello"] {
+        let many = format!("aqualite-look[[],[{}\"side\"]]", "\"side\",".repeat(10_000));
+        assert_eq!(s.look(1, "https://news.com/", &many).unwrap().matches("#side{").count(), 1);
+        let long = format!("aqualite-look[[\"{}\"],[\"side\"]]", "x".repeat(LOOK_MAX));
+        for nothing in [&long, r#"aqualite-look[["x"],[]]"#, "aqualite-look{", "hello"] {
             assert!(s.look(1, "https://news.com/", nothing).is_none());
         }
 

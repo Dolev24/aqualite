@@ -75,15 +75,25 @@ impl App {
             return self.run_translation();
         }
         self.translation_says("Downloading this language, only the first time...");
+        // one at a time, because a page can ask as often as it likes. `language_here` goes on with the one chosen last
+        if std::mem::replace(&mut self.fetching, true) {
+            return;
+        }
         in_background(self.hwnd, move || Some(News::LanguageHere(key, translate::download(&dir, &from, &to))));
     }
 
     pub(super) fn language_here(&mut self, key: String, res: std::result::Result<(), &'static str>) {
-        if self.translating.as_ref().is_some_and(|t| t.key() == key) {
-            match res {
-                Ok(()) => self.run_translation(),
-                Err(why) => self.translation_says(why),
+        self.fetching = false;
+        let Some(t) = &self.translating else { return };
+        match res {
+            _ if t.key() != key => {
+                // chosen in the meantime, and waiting: what came may be enough for it
+                if !t.from.is_empty() {
+                    self.translate_now();
+                }
             }
+            Ok(()) => self.run_translation(),
+            Err(why) => self.translation_says(why),
         }
     }
 

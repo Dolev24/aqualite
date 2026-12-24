@@ -133,7 +133,9 @@ pub fn inspect(dir: &Path) -> Result<Offer, String> {
 fn name(dir: &Path, m: &Value) -> String {
     let raw = m["name"].as_str().unwrap_or("Unnamed extension");
     let translated = raw.strip_prefix("__MSG_").and_then(|k| k.strip_suffix("__")).and_then(|key| {
-        let all = json(dir.join("_locales").join(m["default_locale"].as_str()?).join("messages.json"))?;
+        // only a name such as "pt_BR": a path could lead to another computer
+        let locale = m["default_locale"].as_str().filter(|l| l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))?;
+        let all = json(dir.join("_locales").join(locale).join("messages.json"))?;
         let (_, entry) = all.as_object()?.iter().find(|(k, _)| k.eq_ignore_ascii_case(key))?;
         Some(entry["message"].as_str()?.to_string())
     });
@@ -259,6 +261,8 @@ mod tests {
         assert_eq!(o.name, "Real name");
         assert!(o.wants == "- Read and change everything on every website you visit\n");
         assert_eq!(page(&dir).as_deref(), Some("p.html"));
+        put(r#"{"manifest_version":3,"name":"__MSG_appname__","default_locale":"../_locales/en"}"#);
+        assert_eq!(inspect(&dir).ok().unwrap().name, "__MSG_appname__");
         put(r#"{"manifest_version":2,"name":"Old"}"#);
         assert!(inspect(&dir).is_err_and(|e| e.contains("Old")));
         put(r#"{"manifest_version":3,"name":"Pink","theme":{}}"#);

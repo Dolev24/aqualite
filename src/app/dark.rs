@@ -171,7 +171,7 @@ pub(super) struct DarkMenu {
     hot: HWND,
     picks_font: bool,
     /// For names, small words and the title.
-    fonts: [HFONT; 3],
+    pub(super) fonts: [HFONT; 3],
     /// A click on the button closes it too, and must not open it again.
     closed: Option<Instant>,
 }

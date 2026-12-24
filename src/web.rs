@@ -5,7 +5,7 @@ use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
     Win32::{
         Foundation::{E_POINTER, HWND, POINT, RECT},
-        Graphics::{Gdi::{ClientToScreen, HBITMAP}, GdiPlus::{GdipCreateBitmapFromFile, GdipCreateBitmapFromScan0, GdipCreateBitmapFromStream, GdipCreateImageAttributes, GdipDeleteGraphics, GdipDisposeImageAttributes, GdipDrawImageRectRectI, GdipGetImageGraphicsContext, GdipSetImageAttributesWrapMode, GdipSetInterpolationMode, GdipSetPixelOffsetMode, InterpolationModeHighQualityBicubic, PixelOffsetModeHalf, UnitPixel, WrapModeTileFlipXY, GdipCreateHBITMAPFromBitmap, GdipBitmapGetPixel, GdipBitmapSetPixel, GdipCreateHICONFromBitmap, GdipDisposeImage, GdipGetImageHeight, GdipGetImageWidth, Status}},
+        Graphics::{Gdi::{ClientToScreen, HBITMAP}, GdiPlus::{GdipCreateBitmapFromFile, GpBitmap, GdipCreateBitmapFromScan0, GdipCreateBitmapFromStream, GdipCreateImageAttributes, GdipDeleteGraphics, GdipDisposeImageAttributes, GdipDrawImageRectRectI, GdipGetImageGraphicsContext, GdipSetImageAttributesWrapMode, GdipSetInterpolationMode, GdipSetPixelOffsetMode, InterpolationModeHighQualityBicubic, PixelOffsetModeHalf, UnitPixel, WrapModeTileFlipXY, GdipCreateHBITMAPFromBitmap, GdipBitmapGetPixel, GdipBitmapSetPixel, GdipCreateHICONFromBitmap, GdipDisposeImage, GdipGetImageHeight, GdipGetImageWidth, Status}},
         System::Com::IStream,
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::HICON},
     },
@@ -612,16 +612,30 @@ fn inner(file: &[u8]) -> &[u8] {
         .filter(|(_, data)| data.starts_with(b"\x89PNG")).max_by_key(|x| x.0).map_or(file, |x| x.1)
 }
 
-/// Whether a picture file is so dark that it can't be seen on a dark window, and how wide it is. 0: nothing to see.
-pub fn look_of(png: &[u8]) -> (bool, u32) {
-    let Some(png) = (unsafe { windows::Win32::UI::Shell::SHCreateMemStream(Some(inner(png))) }).filter(|_| !png.is_empty()) else { return (false, 0) };
-    let (mut bmp, mut w, mut h, mut seen, mut light, mut bright) = (std::ptr::null_mut(), 0, 0, 0u32, 0u32, 0u32);
+/// A picture file for GDI+, with its width and height; to be disposed of. Its points are only read later, so one that is
+/// tiny as a file and huge as a picture is refused here at no cost. The file has to be there as long as the picture is.
+fn picture(file: &[u8]) -> Option<(IStream, *mut GpBitmap, u32, u32)> {
+    let file = unsafe { windows::Win32::UI::Shell::SHCreateMemStream(Some(inner(file))) }.filter(|_| !file.is_empty())?;
+    let (mut bmp, mut w, mut h) = (std::ptr::null_mut(), 0, 0);
     unsafe {
-        if GdipCreateBitmapFromStream(&png, &mut bmp) != Status(0) {
-            return (false, 0);
+        if GdipCreateBitmapFromStream(&file, &mut bmp) != Status(0) {
+            return None;
         }
         GdipGetImageWidth(bmp as _, &mut w);
         GdipGetImageHeight(bmp as _, &mut h);
+        if w as u64 * h as u64 > 2048 * 2048 {
+            GdipDisposeImage(bmp as _);
+            return None;
+        }
+    }
+    Some((file, bmp, w, h))
+}
+
+/// Whether a picture file is so dark that it can't be seen on a dark window, and how wide it is. 0: nothing to see.
+pub fn look_of(png: &[u8]) -> (bool, u32) {
+    let Some((_file, bmp, w, h)) = picture(png) else { return (false, 0) };
+    let (mut seen, mut light, mut bright) = (0u32, 0u32, 0u32);
+    unsafe {
         for i in 0..256u32 {
             let mut c = 0u32;
             GdipBitmapGetPixel(bmp, ((i % 16) * w / 16) as i32, ((i / 16) * h / 16) as i32, &mut c);
@@ -641,34 +655,29 @@ pub fn look_of(png: &[u8]) -> (bool, u32) {
 /// `light`: turned from dark to light.
 pub fn icon_of(png: &[u8], size: i32, light: bool) -> HICON {
     let mut icon = HICON::default();
-    let Some(png) = (unsafe { windows::Win32::UI::Shell::SHCreateMemStream(Some(inner(png))) }).filter(|_| !png.is_empty()) else { return icon };
+    let Some((_file, bmp, w, h)) = picture(png) else { return icon };
     unsafe {
-        let mut bmp = std::ptr::null_mut();
-        if GdipCreateBitmapFromStream(&png, &mut bmp) == Status(0) {
-            let (mut w, mut h, mut fit, mut g, mut edge) = (0, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
-            GdipGetImageWidth(bmp as _, &mut w);
-            GdipGetImageHeight(bmp as _, &mut h);
-            let (w, h) = (w.max(1) as i32, h.max(1) as i32);
-            let (cx, cy) = ((size * w / w.max(h)).max(1), (size * h / w.max(h)).max(1));
-            GdipCreateBitmapFromScan0(size, size, 0, 0x26200a, None, &mut fit); // 32 bits with alpha
-            GdipGetImageGraphicsContext(fit as _, &mut g);
-            GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
-            GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-            // or the edges mix with the nothing around them
-            GdipCreateImageAttributes(&mut edge);
-            GdipSetImageAttributesWrapMode(edge, WrapModeTileFlipXY, 0, false);
-            GdipDrawImageRectRectI(g, bmp as _, (size - cx) / 2, (size - cy) / 2, cx, cy, 0, 0, w, h, UnitPixel, edge, 0, std::ptr::null_mut());
-            GdipDisposeImageAttributes(edge);
-            GdipDeleteGraphics(g);
-            for i in 0..if light { size * size } else { 0 } {
-                let mut c = 0u32;
-                GdipBitmapGetPixel(fit, i % size, i / size, &mut c);
-                GdipBitmapSetPixel(fit, i % size, i / size, c ^ 0xffffff);
-            }
-            GdipCreateHICONFromBitmap(fit, &mut icon);
-            GdipDisposeImage(fit as _);
-            GdipDisposeImage(bmp as _);
+        let (mut fit, mut g, mut edge) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        let (w, h) = (w.max(1) as i32, h.max(1) as i32);
+        let (cx, cy) = ((size * w / w.max(h)).max(1), (size * h / w.max(h)).max(1));
+        GdipCreateBitmapFromScan0(size, size, 0, 0x26200a, None, &mut fit); // 32 bits with alpha
+        GdipGetImageGraphicsContext(fit as _, &mut g);
+        GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
+        GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+        // or the edges mix with the nothing around them
+        GdipCreateImageAttributes(&mut edge);
+        GdipSetImageAttributesWrapMode(edge, WrapModeTileFlipXY, 0, false);
+        GdipDrawImageRectRectI(g, bmp as _, (size - cx) / 2, (size - cy) / 2, cx, cy, 0, 0, w, h, UnitPixel, edge, 0, std::ptr::null_mut());
+        GdipDisposeImageAttributes(edge);
+        GdipDeleteGraphics(g);
+        for i in 0..if light { size * size } else { 0 } {
+            let mut c = 0u32;
+            GdipBitmapGetPixel(fit, i % size, i / size, &mut c);
+            GdipBitmapSetPixel(fit, i % size, i / size, c ^ 0xffffff);
         }
+        GdipCreateHICONFromBitmap(fit, &mut icon);
+        GdipDisposeImage(fit as _);
+        GdipDisposeImage(bmp as _);
     }
     icon
 }
@@ -1746,6 +1755,7 @@ fn without_marks(label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Graphics::GdiPlus::{GdiplusStartup, GdiplusStartupInput};
 
     #[test]
     fn pictures_in_icons() {
@@ -1757,6 +1767,18 @@ mod tests {
         for whole in [ico([entry(16, 4, 40), entry(32, 4, u32::MAX)].concat()), b"\0\0\x01\0".to_vec(), png(3), vec![]] {
             assert_eq!(inner(&whole), whole);
         }
+    }
+
+    #[test]
+    fn no_huge_pictures() {
+        let mut token = 0;
+        unsafe { GdiplusStartup(&mut token, &GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() }, std::ptr::null_mut()) };
+        // one white point on a canvas of `side` by `side`
+        let gif = |side: u16| [&b"GIF89a"[..], &side.to_le_bytes(), &side.to_le_bytes(), &[0x80, 0, 0, 255, 255, 255, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3b]].concat();
+        assert_eq!(picture(&gif(1)).map(|p| (p.2, p.3)), Some((1, 1)));
+        assert_eq!(picture(&gif(2048)).map(|p| (p.2, p.3)), Some((2048, 2048)));
+        assert!(picture(&gif(16000)).is_none() && icon_of(&gif(16000), 16, false).is_invalid() && look_of(&gif(16000)) == (false, 0));
+        assert!(picture(b"").is_none() && picture(b"GIF89a").is_none());
     }
 
     #[test]

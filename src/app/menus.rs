@@ -355,7 +355,7 @@ impl App {
         };
         let mut items = items;
         items.extend(self.hide_items(part));
-        match self.focus {
+        match self.focused() {
             Some(p) if p == part => self.menu_under(part, false, items),
             _ => self.menu_at_mouse(items),
         }

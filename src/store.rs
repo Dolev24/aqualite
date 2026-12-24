@@ -1,8 +1,14 @@
 //! Bookmarks, history and address parsing. Plain text files, one `url<TAB>title` per line.
 use crate::{ext::Installed, frames::changed, settings::{ENGINES, KEEP_DAYS, KEEP_NONE, OWN_ENGINE, Setting, Settings}};
-use std::{collections::{BTreeMap, HashMap, HashSet}, fs, io::Write, path::{Path, PathBuf}};
+use std::{collections::{BTreeMap, HashMap, HashSet}, fs, io::Write, path::{Path, PathBuf}, rc::Rc};
 
 const HISTORY_MAX: usize = 5000;
+/// Pages can make their address and title as long as they like. In bytes, and in letters.
+const URL_MAX: usize = 8000;
+const TITLE_MAX: usize = 500;
+/// How deep folders of bookmarks go, and how long the name of one is with those around it: a file to import can say anything.
+const DEEP: usize = 16;
+const PLACE_MAX: usize = 1000;
 /// So many visits make a site worth loading when only its first letters are typed.
 pub const OFTEN: usize = 3;
 /// Addresses with these may do something as soon as they are asked for, so they never load by themselves.
@@ -97,6 +103,19 @@ pub fn within(place: &str, folder: &str) -> bool {
     place.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with(INSIDE))
 }
 
+/// The place without what goes too deep: that ends up in the last folder that doesn't.
+fn shallow(place: &str) -> &str {
+    let end = place.match_indices(INSIDE).nth(DEEP - 1).map_or(place.len(), |m| m.0).min(place.floor_char_boundary(PLACE_MAX));
+    if end < place.len() { place[..end].trim_end_matches([' ', '/']) } else { place }
+}
+
+fn all_shallow(mut list: Vec<Entry>) -> Vec<Entry> {
+    for b in &mut list {
+        b.place.truncate(shallow(&b.place).len());
+    }
+    list
+}
+
 /// Write to a temp file and rename, so a crash never leaves a half-written file.
 pub fn write_file(file: &std::path::Path, text: &str) -> bool {
     let mut tmp = file.as_os_str().to_owned();
@@ -140,7 +159,7 @@ pub fn always_private(dir: &Path) -> bool {
 impl Store {
     pub fn load(dir: PathBuf, private: bool) -> Self {
         let read = |f: &str| parse(&String::from_utf8_lossy(&fs::read(dir.join(f)).unwrap_or_default()));
-        let (bookmarks, history) = (read("bookmarks.txt"), read("history.txt"));
+        let (bookmarks, history) = (all_shallow(read("bookmarks.txt")), read("history.txt"));
         let jars = if private { vec![] } else { read("containers.txt") };
         let followed = if private { vec![] } else { read("follow.txt") };
         let (extensions, engines) = (read_extensions(read("extensions.txt")), read("engines.txt"));
@@ -161,6 +180,7 @@ impl Store {
         if days > 0 {
             self.history.retain(|e| e.time + days * 86_400 > now);
         }
+        self.history.retain(|e| e.url.len() <= URL_MAX); // from before there was a limit
         self.history.drain(..self.history.len().saturating_sub(HISTORY_MAX));
         if self.history.len() != before {
             self.save("history.txt", &self.history);
@@ -248,7 +268,7 @@ impl Store {
     pub fn reload(&mut self, name: &str) {
         match name {
             "settings.txt" => self.read_settings(),
-            "bookmarks.txt" => self.bookmarks = self.read(name),
+            "bookmarks.txt" => self.bookmarks = all_shallow(self.read(name)),
             "history.txt" => self.history = self.read(name),
             "tags.txt" => self.tags = self.read(name).into_iter().map(|e| (e.url, e.title)).collect(),
             "engines.txt" => self.engines = self.read(name),
@@ -289,9 +309,10 @@ impl Store {
 
     /// Change the bookmarks. Reads them again first, because another window has its own copy. Hands back the old list.
     pub fn change_bookmarks(&mut self, f: impl FnOnce(&mut Vec<Entry>)) -> Vec<Entry> {
-        let old = self.read("bookmarks.txt");
+        let old = all_shallow(self.read("bookmarks.txt"));
         self.bookmarks = old.clone();
         f(&mut self.bookmarks);
+        self.bookmarks = all_shallow(std::mem::take(&mut self.bookmarks));
         self.save("bookmarks.txt", &self.bookmarks);
         old
     }
@@ -424,14 +445,17 @@ impl Store {
 
     /// Hands back what was added, if anything.
     pub fn visit(&mut self, url: &str, title: &str, time: u64) -> Option<Entry> {
-        if self.private || self.settings.get(Setting::Keep) == KEEP_NONE || !(url.starts_with("http://") || url.starts_with("https://")) || self.history.last().is_some_and(|e| e.url == url) {
+        if self.private || self.settings.get(Setting::Keep) == KEEP_NONE || url.len() > URL_MAX || !(url.starts_with("http://") || url.starts_with("https://")) || self.history.last().is_some_and(|e| e.url == url) {
             return None;
         }
-        let e = Entry { time, ..Entry::new(url, title) };
+        let e = Entry { time, ..Entry::new(url, title.chars().take(TITLE_MAX).collect::<String>()) };
         if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("history.txt")) {
             let _ = f.write_all(line(&e).as_bytes());
         }
         self.history.push(e.clone());
+        if self.history.len() > HISTORY_MAX * 2 {
+            self.trim_history(time);
+        }
         Some(e)
     }
 
@@ -493,6 +517,11 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+/// The place of a folder in another one.
+fn inside(place: &str, name: &str) -> String {
+    shallow(&if place.is_empty() || name.is_empty() { format!("{place}{name}") } else { format!("{place}{INSIDE}{name}") }).into()
+}
+
 /// The bookmarks in the file of Chrome and its relatives. Folders in folders become one: "News / Tech".
 fn from_json(json: &serde_json::Value) -> Vec<Entry> {
     fn walk(v: &serde_json::Value, place: &str, out: &mut Vec<Entry>) {
@@ -501,7 +530,7 @@ fn from_json(json: &serde_json::Value) -> Vec<Entry> {
             if let Some(url) = c["url"].as_str() {
                 out.push(Entry { place: place.into(), ..Entry::new(url, name) });
             } else {
-                walk(c, &if place.is_empty() { name.to_string() } else { format!("{place} / {name}") }, out);
+                walk(c, &inside(place, name), out);
             }
         }
     }
@@ -519,18 +548,20 @@ fn from_html(text: &str) -> Option<Vec<Entry>> {
     }
     let plain = |s: &str| s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
     // the bookmarks bar is a folder in there, but not here
-    let (mut out, mut path, mut next) = (vec![], Vec::<String>::new(), String::new());
+    let (mut out, mut path, mut next) = (vec![], Vec::<Rc<str>>::new(), String::new());
     for tag in text.split('<').skip(1) {
         let Some((tag, inner)) = tag.split_once('>') else { continue };
         let upper = tag.to_ascii_uppercase();
         if upper.starts_with("H3") {
             next = if upper.contains("PERSONAL_TOOLBAR_FOLDER=\"TRUE\"") { String::new() } else { plain(inner.trim()) };
         } else if upper.starts_with("DL") {
-            path.push(std::mem::take(&mut next));
+            let around = path.last().cloned().unwrap_or_default();
+            let place = inside(&around, &std::mem::take(&mut next));
+            path.push(if place == *around { around } else { place.into() }); // shared, however deep it goes
         } else if upper.starts_with("/DL") {
             path.pop();
         } else if let (true, Some(at)) = (upper.starts_with("A "), upper.find("HREF=\"")) {
-            let place = path.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join(" / ");
+            let place = path.last().map_or(String::new(), |p| p.to_string());
             out.push(Entry { place, ..Entry::new(plain(tag[at + 6..].split('"').next().unwrap_or("")), plain(inner.trim())) });
         }
     }
@@ -704,6 +735,39 @@ mod tests {
         let mut s = Store::load(std::env::temp_dir().join("aqualite-nothing-here"), true);
         s.history = [("https://a.com/x", 1), ("https://b.com/", 2), ("https://b.com/y", 3), ("https://a.com/z", 4), ("https://b.com/q", 5), ("https://c.com/", 6)].map(|(u, t)| Entry { time: t, ..Entry::new(u, "") }).into();
         assert_eq!(s.most_visited(2).iter().map(|e| e.url.as_str()).collect::<Vec<_>>(), ["https://b.com/", "https://a.com/z"]);
+    }
+
+    #[test]
+    fn deep_folders() {
+        let deep = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(INSIDE);
+        assert_eq!((shallow(&deep(DEEP)), shallow(&deep(DEEP + 1))), (deep(DEEP).as_str(), deep(DEEP).as_str()));
+        assert_eq!(shallow(&"\u{5d0}".repeat(PLACE_MAX)).len(), PLACE_MAX);
+        let html = format!("<!DOCTYPE NETSCAPE-Bookmark-file-1><DL>{}{}<A HREF=\"https://b.com/\">b</A>", "<H3>n</H3><DL><A HREF=\"https://a.com/\">a</A>".repeat(50_000), "</DL>".repeat(49_998));
+        let found = from_html(&html).unwrap();
+        assert_eq!((found.len(), found[49_999].place.matches(INSIDE).count(), found[50_000].place.as_str()), (50_001, DEEP - 1, "n / n"));
+
+        let dir = std::env::temp_dir().join(format!("aqualite-deep-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("bookmarks.txt"), format!("https://a.com/\ta\t0\t{}\n", deep(100_000))).unwrap();
+        let s = Store::load(dir.clone(), true);
+        assert_eq!((s.bookmarks.len(), s.folders().len()), (1, DEEP));
+        assert!(s.export().contains("https://a.com/"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn long_history() {
+        let dir = std::env::temp_dir().join(format!("aqualite-long-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut s = Store::load(dir.clone(), false);
+        s.settings.set(Setting::Keep, 0);
+        assert!(s.visit(&format!("https://a.com/{}", "x".repeat(URL_MAX)), "a", 1).is_none());
+        assert_eq!(s.visit("https://a.com/", &"\u{5d0}".repeat(9000), 1).unwrap().title.chars().count(), TITLE_MAX);
+        s.history = vec![Entry::new("https://b.com/", ""); HISTORY_MAX * 2];
+        s.visit("https://c.com/", "c", 2);
+        assert_eq!((s.history.len(), s.read("history.txt").len()), (HISTORY_MAX, HISTORY_MAX));
+        assert_eq!(s.history.last().unwrap().url, "https://c.com/");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

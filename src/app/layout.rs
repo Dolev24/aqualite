@@ -970,7 +970,7 @@ impl App {
                 _ => None,
             };
             if let Some(p) = to.filter(|p| self.rect_of(*p).is_some()) {
-                self.focus = Some(p);
+                self.focus = Some(self.lasting(p));
                 let _ = unsafe { SetFocus(Some(self.hwnd)) };
                 self.tell_focus();
                 return self.repaint();
@@ -979,7 +979,7 @@ impl App {
     }
 
     pub(super) fn part_key(&mut self, key: PartKey) {
-        let Some(now) = self.focus else { return };
+        let Some(now) = self.focused() else { return };
         let mut row: Vec<(Part, RECT)> = self.parts().into_iter().filter(|x| area_of(x.0) == area_of(now) && !matches!(x.0, Part::Address | Part::Divider | Part::Divider2 | Part::DockEdge | Part::Min | Part::Max | Part::Close)).collect();
         row.sort_by_key(|x| (x.1.left, x.1.top));
         if self.on(Setting::Side) && area_of(now) == Area::Tabs {
@@ -1004,7 +1004,7 @@ impl App {
                 return self.focus_page();
             }
         };
-        self.focus = row.get(to.min(row.len().saturating_sub(1))).map(|x| x.0);
+        self.focus = row.get(to.min(row.len().saturating_sub(1))).map(|x| self.lasting(x.0));
         self.tell_focus();
         self.repaint();
     }

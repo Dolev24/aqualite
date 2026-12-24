@@ -208,6 +208,11 @@ impl App {
             self.forget_left(&t.url, t.jar);
         }
         self.groups.retain(|g| self.tabs.iter().any(|t| t.group == g.id));
+        if let Some(Part::Tab(id) | Part::CloseTab(id) | Part::Mute(id)) = self.focus && id == t.id as usize {
+            // on to the next one, so that Delete can be pressed again
+            self.focus = self.tabs.get(i).or(self.tabs.last()).map(|t| Part::Tab(t.id as usize));
+            self.tell_focus();
+        }
         if self.tabs.is_empty() {
             if !self.on(Setting::KeepWindow) || self.bare {
                 return self.shut_down();
