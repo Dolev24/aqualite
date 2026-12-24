@@ -30,6 +30,8 @@ const edits = [
     ['inject/dynamic-theme/stylesheet-modifier.ts', "value: 'none', important: false, sourceValue, varKey}", 'value: null, important: false, sourceValue, varKey}'],
     // the canvas for looking at pictures is 4 MB
     ['inject/dynamic-theme/image.ts', 'function analyzeImage(image: ImageBitmap | HTMLImageElement) {', 'function analyzeImage(image: ImageBitmap | HTMLImageElement) {\n    clearTimeout(removeCanvas.timer);\n    removeCanvas.timer = setTimeout(removeCanvas, 2000);'],
+    // another font leaves the words inside code alone too, also when a page marks them
+    ['generators/text-style.ts', "'pre', 'pre *', 'code',", "'pre', 'pre *', ':is(code,kbd,samp)', ':is(code,kbd,samp) *',"],
     ['utils/network.ts', 'let response = await fetch(', 'let response = await chrome.fetch('],
 ];
 const todo = new Set(edits);

@@ -100,7 +100,7 @@ const SLASH: &str = r#"addEventListener('keydown',e=>{const t=e.composedPath()[0
 
 const FONTS: [&str; 5] = ["", "Segoe UI", "Verdana", "Georgia", "Comic Sans MS"];
 /// Not where letters stand for pictures, or have to line up.
-const FONT: &str = "{const s=new CSSStyleSheet;s.replaceSync(':not(i,pre,code,kbd,samp,svg *,math *,[class*=icon i],[class*=symbol i],[class*=fa-],[class*=glyph i]){font-family:\"FACE\",sans-serif!important}');document.adoptedStyleSheets.push(s)}";
+const FONT: &str = "{const s=new CSSStyleSheet;s.replaceSync(':not(i,:is(pre,code,kbd,samp),:is(pre,code,kbd,samp) *,svg *,math *,[class*=icon i],[class*=symbol i],[class*=fa-],[class*=glyph i]){font-family:\"FACE\",sans-serif!important}');document.adoptedStyleSheets.push(s)}";
 
 /// Changes with each start, so that two visits can't be told to be from the same PC.
 static SEED: LazyLock<u32> = LazyLock::new(|| std::hash::RandomState::new().build_hasher().finish() as u32 >> 1);
