@@ -39,13 +39,14 @@ about 10 MB. Pages are drawn by WebView2, the Chromium engine that comes with Wi
 - **Waiting for a Twitch stream.** A background tab on an offline channel shuts down, checks once a minute
   whether the channel is live, and then plays just the sound until you open the tab.
 - **Volume for each tab**, up to 800%. The speaker in the toolbar opens a slider for the open tab and shows how
-  loud the browser is right now. A tab that plays sound has a speaker too; click it to mute the tab.
+  loud the browser is right now. "All tabs" below it lists the tabs of every window, each with its own slider, and those
+  that play sound first. A tab that plays sound has a speaker too; click it to mute the tab.
 - **Bookmarks** with folders, a Read later list, notes, downloads, and one page to search open tabs, closed tabs and
   history. Import from Chrome, Brave, Edge or a file, and export to a file.
 - **Privacy:** secure addresses first, tracking codes cut from links, permissions for each site, clear data by kind and time
   or at every exit, a warning when a page puts a command on the clipboard, and private windows that keep no history or
   cookies and run no extensions.
-- **Twelve themes**, dark unless you choose another or "Same as Windows", accent colours, fonts for all websites, a compact toolbar, page size, high contrast and Windows' text size.
+- **Twelve themes**, dark unless you choose another or "Same as Windows", colours of your own for the background, the tabs, the text and the accent (always kept readable), window opacity, round or square corners, 29 mouse cursors in four sizes and four strengths, fonts for all websites, a compact toolbar, page size, high contrast and Windows' text size.
 - **Your tabs come back** after a restart and load when you click them.
 - **Updates itself** from the public download page: looks every hour, and starts the new version the next time
   you open it. Takes only files signed with our own key. Can be switched off in Settings.
@@ -131,10 +132,11 @@ A copy you build yourself looks for updates here too, and would be replaced by t
 | `src/app/icons.rs` | The icons, drawn as lines |
 | `src/app/card.rs` | The card for questions and messages |
 | `src/app/unmark.rs` | The card that asks before the star removes a bookmark |
-| `src/app/volume.rs` | The speaker button and its slider |
+| `src/app/volume.rs` | The speaker button, its slider and the list of all tabs |
 | `src/web.rs` | Everything that talks to WebView2 |
 | `src/dark.rs`, `src/dark/`, `src/app/dark.rs` | Dark mode: what Dark Reader does in the background, its own code for the pages and lists, the menu under the moon |
 | `darkreader/` | Makes `src/dark/` out of a newer version of Dark Reader. Not needed for building |
+| `src/cursor.rs`, `src/cursor.js` | The mouse cursors to choose from, for the window and for pages |
 | `src/volume.js` | Runs in every page and scales what it plays |
 | `src/sound.rs` | How loud the browser is, as Windows measures it, and its name in the volume mixer |
 | `src/shield.rs`, `src/shield/` | Ad blocking |

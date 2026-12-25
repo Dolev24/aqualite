@@ -1,6 +1,7 @@
 //! Pictures from files: the small ones of sites, kept so that bookmarks and tiles can show them, and the one
 //! behind the home page.
 use super::*;
+use crate::settings::PICTURES;
 use std::{cell::RefCell, collections::{HashMap, HashSet}, path::Path};
 use windows::Win32::Graphics::GdiPlus::{
     GdipCreateFromHDC, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDisposeImage, GdipDrawImageRectI, GdipFillRectangleI, GdipGetImageHeight, GdipGetImageWidth, GdipLoadImageFromFile,
@@ -258,7 +259,7 @@ impl App {
         let mut kept = self.backdrop.borrow_mut();
         if kept.as_ref().is_none_or(|k| k.0 != size || k.1 != file) {
             free(kept.take());
-            *kept = load(dc, Path::new(file), size, self.theme.page).map(|b| (size, file.into(), b));
+            *kept = load(dc, Path::new(file), size, (255 - PICTURES[self.setting(Setting::Picture)]) << 24 | self.theme.page).map(|b| (size, file.into(), b));
         }
         let Some((_, _, bmp)) = &*kept else { return };
         unsafe {
@@ -284,8 +285,8 @@ fn free(b: Backdrop) {
     }
 }
 
-/// The picture at the size it is shown, faded towards `back` so that text on it can be read.
-fn load(screen: HDC, file: &Path, size: SIZE, back: u32) -> Option<HBITMAP> {
+/// The picture at the size it is shown, under a veil of the colour `over` so that text on it can be read.
+fn load(screen: HDC, file: &Path, size: SIZE, over: u32) -> Option<HBITMAP> {
     unsafe {
         let mut image = std::ptr::null_mut();
         if size.cx <= 0 || size.cy <= 0 || GdipLoadImageFromFile(&HSTRING::from(file), &mut image) != Status(0) {
@@ -302,7 +303,7 @@ fn load(screen: HDC, file: &Path, size: SIZE, back: u32) -> Option<HBITMAP> {
         GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
         let to = cover((w, h), size);
         GdipDrawImageRectI(g, image, to.left, to.top, to.right - to.left, to.bottom - to.top);
-        GdipCreateSolidFill(0x8c00_0000 | back, &mut veil);
+        GdipCreateSolidFill(over, &mut veil);
         GdipFillRectangleI(g, veil as _, 0, 0, size.cx, size.cy);
         GdipDeleteBrush(veil as _);
         GdipDeleteGraphics(g);

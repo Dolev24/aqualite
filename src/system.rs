@@ -183,14 +183,16 @@ pub fn share(hwnd: HWND, title: &str, url: &str) -> Result<()> {
     }
 }
 
-/// The window lets what is behind it shine through.
-pub fn see_through(hwnd: HWND, on: bool) {
+/// The window lets what is behind it shine through, more with a lower `alpha`.
+pub fn see_through(hwnd: HWND, alpha: u8) {
     unsafe {
-        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let (style, on) = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE), alpha < 255);
         let layered = WS_EX_LAYERED.0 as isize;
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, if on { style | layered } else { style & !layered });
+        if on != (style & layered != 0) {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style ^ layered);
+        }
         if on {
-            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 185, LWA_ALPHA);
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
         }
     }
 }

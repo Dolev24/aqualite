@@ -122,7 +122,7 @@ Bigger things on purpose not in here: AI helpers, news and weather, wallets and 
 - **HTTPS modes and safety**: Try HTTPS first; HTTPS only, ask first; Exception per site; "Not secure" on HTTP pages
 - **Permissions**: Page with all permissions; Panel per site; Never ask for notifications; Autoplay: allow, only silent, block; JavaScript off for a site
 - **Private mode**: Own colours; Screenshots marked as sensitive
-- **Appearance and themes**: Light, dark, as Windows; Pages light or dark apart from the browser; Pure black theme; Accent colour; Dark pages, forced; Home button; Animation off when Windows says so
+- **Appearance and themes**: Light, dark, as Windows; Pages light or dark apart from the browser; Pure black theme; Accent colour; Mouse cursors to choose from, their size and opacity; Dark pages, forced; Home button; Animation off when Windows says so
 - **Page tools**: Screenshot: visible, full page, area; Reader view; Read aloud with highlighter; Translate the page; Zoom per site, default zoom; Save page as file; QR code for a page; Page details; Archived copy of a missing page; Force the menu with Shift+right click; Force paste
 - **Media and picture in picture**: Video in a floating window; Video speed for any player
 - **Performance, battery, limiters**: Limit memory, soft or hard; List of the heaviest tabs, close with one click; Clean up at chosen levels; Battery saver; Game mode

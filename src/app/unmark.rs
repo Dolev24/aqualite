@@ -24,6 +24,7 @@ extern "system" fn card_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize
     let at = POINT { x: lp.0 as i16 as i32, y: (lp.0 >> 16) as i16 as i32 };
     let push = |input| push_to(top(h), Ev::Unmark(input));
     match msg {
+        WM_SETCURSOR if crate::cursor::show(h, wp, lp) => return LRESULT(1),
         WM_KEYDOWN => push(Input::Key(VIRTUAL_KEY(wp.0 as u16))),
         WM_MOUSEMOVE => push(Input::Mouse(at, false)),
         WM_LBUTTONUP => push(Input::Mouse(at, true)),
@@ -117,7 +118,7 @@ impl App {
             SendMessageW(h, LB_ADDSTRING, None, Some(LPARAM(text.as_ptr() as isize)));
             SendMessageW(h, LB_SETITEMHEIGHT, None, Some(LPARAM(high as isize)));
             // Windows owns the region from here on
-            SetWindowRgn(h, Some(CreateRoundRectRgn(0, 0, w + 1, high + 1, self.px(20), self.px(20))), true);
+            SetWindowRgn(h, Some(CreateRoundRectRgn(0, 0, w + 1, high + 1, draw::cut(self.px(20)), draw::cut(self.px(20)))), true);
             let _ = SetWindowPos(h, Some(HWND_TOP), left, y, w, high, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             let _ = InvalidateRect(Some(h), None, false);
             NotifyWinEvent(EVENT_OBJECT_FOCUS, h, OBJID_CLIENT.0, 1);

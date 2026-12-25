@@ -68,7 +68,7 @@ pub(super) fn icon_of(ev: &Ev) -> Option<Icon> {
         Ev::Beside(..) => PEOPLE,
         Ev::OpenGroup(_) => TABS,
         Ev::OpenFolder(_) | Ev::AskFolder(_) => FOLDER,
-        Ev::AskBookmark(..) | Ev::AskTag(_) | Ev::AskNote(_) | Ev::AskKey(_) | Ev::AskRenameFolder(_) => PENCIL,
+        Ev::AskBookmark(..) | Ev::AskTag(_) | Ev::AskNote(_) | Ev::AskKey(_) | Ev::AskRenameFolder(_) | Ev::AskLook(_) => PENCIL,
         Ev::AskJar(0) => PERSON,
         Ev::AskJar(_) => PENCIL,
         Ev::AskJarGone(_) | Ev::RemoveBookmark(_) | Ev::RemoveFolder(_) | Ev::ForgetSite(_) | Ev::Site(_, SiteDo::AskForget) => TRASH,
@@ -308,6 +308,7 @@ impl App {
     pub(super) fn part_menu(&mut self, part: Part) {
         let items = match part {
             Part::Tab(i) | Part::CloseTab(i) => self.tab_items(i),
+            Part::Sound if self.front().is_none_or(|t| t.kind != Kind::Web) => vec![self.cmd(Action::PlayPause), self.cmd(Action::MuteAll)],
             Part::Mute(_) | Part::Sound => {
                 let i = if let Part::Mute(i) = part { i } else { self.active };
                 let t = &self.tabs[i];
@@ -584,6 +585,7 @@ impl App {
                 }
                 m
             }
+            (Some(Gone::Look(name)), _) => vec![Do(Ev::AskLook(name.clone()), "Rename...".into()), Do(Ev::SaveLook(name.clone()), "Change it to what you have now".into()), Line, remove()],
             (Some(_), _) => vec![remove()],
             _ => return,
         };

@@ -1,4 +1,5 @@
 //! The colours of the window and of our own pages.
+use super::draw::mix;
 
 /// 0xRRGGBB everywhere. The order is what the settings file stores, so new themes go at the end.
 #[derive(Clone, Copy)]
@@ -71,25 +72,119 @@ fn contrast_of(a: u32, b: u32) -> f64 {
     x.max(y) / x.min(y)
 }
 
-/// `theme` 0 is the dark one, `AS_WINDOWS` follows Windows, otherwise it is a place in `THEMES` plus one. `accent` 0 is the theme's own, the last one
-/// `system`, the colour chosen in Windows, made lighter or darker until it can be read.
-pub fn look(theme: usize, accent: usize, light: bool, contrast: bool, system: u32) -> Theme {
-    let own = if contrast { 11 } else if light && theme == AS_WINDOWS { 6 } else { 0 };
-    let mut t = THEMES[theme.checked_sub(1).filter(|i| *i < THEMES.len()).unwrap_or(own)];
-    if let Some(i) = accent.checked_sub(1).filter(|i| *i < HUES.len()) {
-        t.accent = t.hue(i);
-        t.accent_text = t.accent;
-    } else if accent == HUES.len() + 1 {
-        let clear = |c: u32| [t.bar, t.page, t.field, t.card].iter().all(|b| contrast_of(c, *b) >= 4.5) && [t.strip, t.private, t.hover].iter().all(|b| contrast_of(c, *b) >= 3.);
-        let to = if t.dark { 0xff } else { 0 };
-        let mix = |part: u32| [16, 8, 0].iter().fold(0, |c, at| c | ((system >> at & 0xff) * (20 - part) + to * part) / 20 << at);
-        t.accent = (0..=20).map(mix).find(|c| clear(*c)).unwrap_or(t.accent_text);
+/// A colour of the theme that the user can choose.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Colour { Back, Tabs, Text, Accent }
+
+impl Colour {
+    pub const ALL: [Self; 4] = [Self::Back, Self::Tabs, Self::Text, Self::Accent];
+
+    /// Its name in settings.txt; never change one.
+    pub fn key(self) -> &'static str {
+        ["owncolour", "owntabs", "owntext", "ownaccent"][self as usize]
+    }
+
+    pub fn name(self) -> &'static str {
+        ["Background colour", "Colour behind the tabs", "Text colour", "Accent colour"][self as usize]
+    }
+
+    /// What is on the screen, which has to be readable and so can differ from what was chosen.
+    pub fn of(self, t: &Theme) -> u32 {
+        [t.bar, t.strip, t.text, t.accent_text][self as usize]
+    }
+}
+
+/// "#1a2b3c", with or without the "#".
+pub fn read_colour(s: &str) -> Option<u32> {
+    let s = s.trim().trim_start_matches('#');
+    (s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u32::from_str_radix(s, 16).ok()).flatten()
+}
+
+/// Hue, saturation and brightness, each 0 to 1.
+pub fn hsv(c: u32) -> [f32; 3] {
+    let [r, g, b] = [16, 8, 0].map(|at| (c >> at & 0xff) as f32 / 255.);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let d = most - least;
+    let hue = match () { _ if d == 0. => 0., _ if most == r => (g - b) / d, _ if most == g => (b - r) / d + 2., _ => (r - g) / d + 4. };
+    [(hue / 6.).rem_euclid(1.), if most == 0. { 0. } else { d / most }, most]
+}
+
+pub fn from_hsv([h, s, v]: [f32; 3]) -> u32 {
+    [5., 3., 1.].into_iter().fold(0, |all, n| {
+        let k = (n + h * 6.) % 6.;
+        all << 8 | ((v - v * s * k.min(4. - k).clamp(0., 1.)) * 255.).round() as u32
+    })
+}
+
+/// The accent choice that is the user's own colour: after the hues and "Like Windows".
+pub const OWN_ACCENT: usize = HUES.len() + 2;
+
+/// `c`, moved towards `to` until it is `good`. `to` itself has to be.
+fn until(c: u32, to: u32, good: impl Fn(u32) -> bool) -> u32 {
+    (0..=20).map(|part| mix(c, to, part as f32 / 20.)).find(|c| good(*c)).unwrap_or(to)
+}
+
+/// `theme` 0 is the dark one, `AS_WINDOWS` follows Windows, otherwise it is a place in `THEMES` plus one. `accent` 0 is the theme's own, the one
+/// after `HUES` is `system`, the colour chosen in Windows, and `OWN_ACCENT` the user's. `own` has the user's colours, in the order of `Colour`.
+/// All are made lighter or darker until text can be read, except while Windows itself asks for `contrast`: that comes first.
+pub fn look(theme: usize, accent: usize, light: bool, contrast: bool, system: u32, own: [Option<u32>; 4]) -> Theme {
+    let first = if contrast { 11 } else if light && theme == AS_WINDOWS { 6 } else { 0 };
+    let mut t = THEMES[theme.checked_sub(1).filter(|i| *i < THEMES.len()).unwrap_or(first)];
+    let [back, tabs, text, own_accent] = if contrast { [None; 4] } else { own };
+    let changed = back.or(tabs).or(text).is_some();
+    if let Some(c) = back {
+        t.recolour(c);
+    }
+    let (ink, away) = if t.dark { (0xffffff, 0) } else { (0, 0xffffff) };
+    if let Some(c) = tabs {
+        t.strip = until(c, away, |c| contrast_of(ink, c) >= 5.);
+    }
+    if let Some(c) = text {
+        t.text = c;
+    }
+    if changed {
+        let all = [t.strip, t.private, t.bar, t.page, t.field, t.hover, t.card, t.control];
+        let clear = |c: u32, on: &[u32], least| until(c, ink, |c| on.iter().all(|b| contrast_of(c, *b) >= least));
+        t.text = clear(t.text, &all, 4.5);
+        if back.or(text).is_some() {
+            (t.dim, t.off) = (mix(t.text, t.bar, 0.3), mix(t.text, t.bar, 0.5));
+        }
+        t.dim = clear(t.dim, &all[..7], 4.5);
+        t.off = clear(t.off, &all[..3], 3.);
+    }
+    let wanted = match accent {
+        0 => changed.then_some(t.accent_text),
+        OWN_ACCENT => own_accent.or(changed.then_some(t.accent_text)),
+        i if i <= HUES.len() => Some(t.hue(i - 1)),
+        _ => Some(system),
+    };
+    if let Some(c) = wanted {
+        t.accent = until(c, ink, |c| [t.bar, t.page, t.field, t.card].iter().all(|b| contrast_of(c, *b) >= 4.5) && [t.strip, t.private, t.hover].iter().all(|b| contrast_of(c, *b) >= 3.));
         t.accent_text = t.accent;
     }
     t
 }
 
 impl Theme {
+    /// Everything that is behind something, made from one colour.
+    fn recolour(&mut self, c: u32) {
+        let was = std::mem::replace(&mut self.dark, contrast_of(0xffffff, c) >= contrast_of(0, c));
+        let (ink, away) = if self.dark { (0xffffff, 0) } else { (0, 0xffffff) };
+        let bar = until(c, away, |c| contrast_of(ink, c) >= 5.5);
+        // towards the text while that leaves enough contrast, else the other way
+        let step = |part| Some(mix(bar, ink, part)).filter(|c| contrast_of(ink, *c) >= 5.).unwrap_or_else(|| mix(bar, away, part));
+        self.bar = bar;
+        (self.hover, self.control) = (step(0.07), step(0.12));
+        (self.strip, self.page, self.card) = if self.dark { (mix(bar, 0, 0.5), mix(bar, 0, 0.33), mix(bar, 0, 0.04)) } else { (step(0.11), step(0.03), mix(bar, 0xffffff, 0.5)) };
+        self.field = self.page;
+        self.text = mix(ink, bar, 0.06);
+        let usual = THEMES[if self.dark { 0 } else { 6 }];
+        self.private = usual.private;
+        if self.dark != was {
+            self.accent_text = usual.accent_text; // the old one was made for the other side
+        }
+    }
+
     /// The three layers of water on the home page, the deepest colour in front: the accent, a little of it on the page.
     pub fn water(&self) -> [u32; 3] {
         let parts = |c: u32| [16, 8, 0].map(|at| c >> at & 0xff);
@@ -100,7 +195,7 @@ impl Theme {
         }
         let mix = |n: u32| (0..3).fold(0, |c, i| c << 8 | (page[i] * (100 - n) + to[i] * n) / 100);
         // less of a light accent, so that text on it can be read
-        (if self.dark { [11, 19, 28] } else { [5, 9, 13] }).map(|most| (0..=most).rev().map(mix).find(|c| contrast_of(self.dim, *c) >= 4.5).unwrap_or(self.page))
+        (if self.dark { [11, 19, 28] } else { [5, 9, 13] }).map(|most| (0..=most).rev().map(mix).find(|c| contrast_of(self.dim, *c).min(contrast_of(self.text, *c)) >= 4.5).unwrap_or(self.page))
     }
 
     /// For who needs strong contrasts: nothing just for looks.
@@ -120,28 +215,62 @@ mod tests {
 
     #[test]
     fn dark_unless_something_else_is_chosen() {
-        let name = |theme, light, contrast| look(theme, 0, light, contrast, 0).name;
+        let name = |theme, light, contrast| look(theme, 0, light, contrast, 0, [None; 4]).name;
         assert_eq!([name(0, true, false), name(0, true, true), name(7, false, false)], ["Dark", "High contrast", "Light"]);
         assert_eq!([name(AS_WINDOWS, true, false), name(AS_WINDOWS, false, false)], ["Light", "Dark"]);
     }
 
+    fn check_all(t: Theme, from: &str) {
+        let check = |front: u32, backs: &[u32], least: f64| for b in backs {
+            assert!(contrast_of(front, *b) >= least, "{from}: {front:06x} on {b:06x}");
+        };
+        check(t.text, &[t.strip, t.private, t.bar, t.page, t.field, t.hover, t.card, t.control], 4.5);
+        check(t.dim, &[t.strip, t.private, t.bar, t.page, t.field, t.hover, t.card], 4.5);
+        check(t.accent_text, &[t.bar, t.page, t.field, t.card], 4.5);
+        check(t.text, &t.water(), 4.5);
+        check(t.dim, &t.water(), 4.5);
+        check(t.accent_text, &[t.strip, t.private, t.hover], 3.);
+        check(t.accent, &[t.bar, t.card, t.hover], 3.);
+        check(t.off, &[t.strip, t.bar], 3.);
+    }
+
     #[test]
     fn every_theme_has_enough_contrast() {
-        let check = |name: &str, front: u32, backs: &[u32], least: f64| for b in backs {
-            assert!(contrast_of(front, *b) >= least, "{name}: {front:06x} on {b:06x}");
-        };
         for t in 1..=THEMES.len() {
             for (a, system) in (0..=HUES.len()).map(|a| (a, 0)).chain([0x0078d4, 0xffffff, 0, 0xffb900, 0x767676].map(|c| (HUES.len() + 1, c))) {
-                let t = look(t, a, false, false, system);
-                check(t.name, t.text, &[t.strip, t.private, t.bar, t.page, t.field, t.hover, t.card, t.control], 4.5);
-                check(t.name, t.dim, &[t.strip, t.private, t.bar, t.page, t.field, t.hover, t.card], 4.5);
-                check(t.name, t.accent_text, &[t.bar, t.page, t.field, t.card], 4.5);
-                check(t.name, t.text, &t.water(), 4.5);
-                check(t.name, t.dim, &t.water(), 4.5);
-                check(t.name, t.accent_text, &[t.strip, t.private, t.hover], 3.);
-                check(t.name, t.accent, &[t.bar, t.card, t.hover], 3.);
-                check(t.name, t.off, &[t.strip, t.bar], 3.);
+                let t = look(t, a, false, false, system, [None; 4]);
+                check_all(t, t.name);
             }
         }
+    }
+
+    #[test]
+    fn own_colours_can_always_be_read() {
+        let mut some = vec![None];
+        some.extend([0, 0xffffff, 0x767676, 0xff0000, 0x00ff00, 0x0000ff, 0xc06030, 0xf4e8d0].map(Some));
+        for theme in [1, 7, 12] {
+            for back in &some {
+                for tabs in &some {
+                    for text in &some {
+                        for accent in &some {
+                            let own = [*back, *tabs, *text, *accent];
+                            check_all(look(theme, OWN_ACCENT, false, false, 0, own), &format!("{theme} {own:06x?}"));
+                        }
+                    }
+                }
+            }
+        }
+        // a colour that is fine stays as it is, and Windows' own high contrast comes first
+        let t = look(0, OWN_ACCENT, false, false, 0, [Some(0x1d2b53), Some(0x101830), Some(0xffe8c0), Some(0xffb040)]);
+        assert_eq!(Colour::ALL.map(|c| c.of(&t)), [0x1d2b53, 0x101830, 0xffe8c0, 0xffb040]);
+        assert_eq!(look(0, 0, false, true, 0, [Some(0x1d2b53); 4]).bar, THEMES[11].bar);
+    }
+
+    #[test]
+    fn colours_there_and_back() {
+        for c in [0, 0xffffff, 0x1d2b53, 0xff0000, 0x00ff00, 0x0000ff, 0x123456, 0xfedcba, 0x808080, 0xff00ff] {
+            assert_eq!(from_hsv(hsv(c)), c, "{c:06x}");
+        }
+        assert_eq!([read_colour(" #1A2b3c "), read_colour("1a2b3c"), read_colour("#12345"), read_colour("red"), read_colour("+12345")], [Some(0x1a2b3c), Some(0x1a2b3c), None, None, None]);
     }
 }

@@ -1,5 +1,7 @@
 //! Drawing the window, the rows of our own pages and the notice at the bottom.
 use super::{icons::Icon, pages::{Act, Badge, Gone}, *};
+use crate::settings::{CORNERS, OPACITIES};
+use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use windows::Win32::{
     Graphics::GdiPlus::{GdipAddPathCurve, GdipAddPathLine, PointF, GdipClosePathFigure, GdipCreatePen1, GdipDeletePen, GdipDrawPath, GdipCreateLineBrushI, GdipSetLinePresetBlend, GpGraphics, GpPath, Point, UnitWorld, WrapModeTile},
     UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
@@ -62,7 +64,7 @@ impl App {
         let w = (self.text_width(&self.news) + self.px(36) + button).min(area.right - area.left - self.px(32));
         unsafe {
             // Windows owns the region from here on
-            SetWindowRgn(self.notice, Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, self.px(16), self.px(16))), true);
+            SetWindowRgn(self.notice, Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, cut(self.px(16)), cut(self.px(16)))), true);
             let _ = SetWindowPos(self.notice, Some(HWND_TOP), (area.left + area.right - w) / 2, area.bottom - h - self.px(16), w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             let _ = InvalidateRect(Some(self.notice), None, false);
         }
@@ -112,37 +114,31 @@ impl App {
     }
 
     /// The grey words in an empty box. The ones Windows can put there have too little contrast.
-    pub fn draw_hint(&self, h: HWND) {
+    pub fn draw_hint(&self, h: HWND, dc: HDC) {
         if unsafe { GetWindowTextLengthW(h) } > 0 {
-            return if h == self.edit { self.draw_site(h) };
+            return if h == self.edit { self.draw_site(h, dc) };
         }
         let text = if h == self.edit { "Search or type an address" } else { self.front().and_then(|t| t.kind.hint()).unwrap_or("") };
         unsafe {
             let mut r = RECT::default();
             SendMessageW(h, EM_GETRECT, None, Some(LPARAM(&mut r as *mut _ as isize)));
-            let _ = HideCaret(Some(h));
-            let dc = GetDC(Some(h));
             self.label(dc, text, self.font, self.theme.dim, r, DT_LEFT | DT_TOP);
-            ReleaseDC(Some(h), dc);
-            let _ = ShowCaret(Some(h));
         }
     }
 
     /// The address when it isn't being edited: the name of the site stands out from the rest.
-    fn draw_site(&self, h: HWND) {
+    fn draw_site(&self, h: HWND, dc: HDC) {
         let text = window_text(h);
         let Some(site) = self.front().filter(|t| t.is_site()).map(|t| host(&t.url).trim_start_matches("www.")).filter(|s| !s.is_empty()) else { return };
         let Some(at) = text.find(site).filter(|_| !text.contains(' ')) else { return };
         unsafe {
             let mut r = RECT::default();
             SendMessageW(h, EM_GETRECT, None, Some(LPARAM(&mut r as *mut _ as isize)));
-            let dc = GetDC(Some(h));
             fill(dc, r, self.theme.field);
             for (part, color) in [(&text[..at], self.theme.dim), (site, self.theme.text), (&text[at + site.len()..], self.theme.dim)] {
                 self.label(dc, part, self.font, color, r, DT_LEFT | DT_TOP);
                 r.left += self.text_width(part);
             }
-            ReleaseDC(Some(h), dc);
         }
     }
 
@@ -178,25 +174,21 @@ impl App {
 
     pub(super) fn load_theme(&mut self) {
         self.scale = system::text_scale();
+        self.drop_backdrop(); // it is faded towards the theme
+        ROUND.store(CORNERS[self.setting(Setting::Corners)], Relaxed);
+        self.load_colours();
+        self.shine();
         unsafe {
-            let mut high = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
-            let _ = SystemParametersInfoW(SPI_GETHIGHCONTRAST, high.cbSize, Some(&mut high as *mut _ as _), Default::default());
-            self.theme = look(self.setting(Setting::Theme), self.setting(Setting::Accent), !system::dark(), high.dwFlags.contains(HCF_HIGHCONTRASTON), system::accent());
-            let dark = BOOL::from(self.theme.dark);
-            let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
-            let _ = SetWindowTheme(self.scroll_bar, if self.theme.dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, None);
-            self.free_looks();
+            self.free_fonts();
             let dpi = GetDpiForWindow(self.hwnd) as i32;
             // what has a fixed place can only grow so far
             let font = |size: i32, most: i32, name| CreateFontW(-size * dpi * self.scale.min(most) / 9600, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, name);
             self.font = font(14, 225, w!("Segoe UI Semibold"));
             self.icons = font(13, 100, w!("Segoe MDL2 Assets"));
             self.tab = font(12, 150, w!("Segoe UI"));
-            self.front_tab = font(12, 150, w!("Segoe UI Semibold"));
             self.small = font(13, 225, w!("Segoe UI"));
             self.big = font(24, 140, w!("Segoe UI Semibold"));
             self.clock = font(44, 100, w!("Segoe UI Semibold"));
-            (self.field_brush, self.bar_brush) = (CreateSolidBrush(rgb(self.theme.field)), CreateSolidBrush(rgb(self.theme.bar)));
             for h in [self.edit, self.find, self.list, self.drop] {
                 SendMessageW(h, WM_SETFONT, Some(WPARAM(self.font.0 as usize)), Some(LPARAM(1)));
             }
@@ -209,11 +201,52 @@ impl App {
         self.layout();
     }
 
+    /// Only the colours, so that they can follow the mouse while one is chosen.
+    pub(super) fn load_colours(&mut self) {
+        let was = self.theme.dark;
+        unsafe {
+            let mut high = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+            let _ = SystemParametersInfoW(SPI_GETHIGHCONTRAST, high.cbSize, Some(&mut high as *mut _ as _), Default::default());
+            let own = Colour::ALL.map(|c| read_colour(self.trying.as_ref().filter(|t| t.0 == c).map_or(self.store.text(c.key()), |t| &t.1)));
+            let accent = match &self.trying {
+                Some((Colour::Accent, text)) => if text.trim().is_empty() { 0 } else { OWN_ACCENT },
+                _ => self.setting(Setting::Accent),
+            };
+            self.theme = look(self.setting(Setting::Theme), accent, !system::dark(), high.dwFlags.contains(HCF_HIGHCONTRASTON), system::accent(), own);
+            // Windows draws these again each time, so not for every step of the mouse
+            if self.trying.is_none() || self.theme.dark != was {
+                let dark = BOOL::from(self.theme.dark);
+                let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
+                let _ = SetWindowTheme(self.scroll_bar, if self.theme.dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, None);
+            }
+            self.free_brushes();
+            (self.field_brush, self.bar_brush) = (CreateSolidBrush(rgb(self.theme.field)), CreateSolidBrush(rgb(self.theme.bar)));
+        }
+    }
+
     /// Give the fonts and brushes back to Windows.
     pub(super) fn free_looks(&self) {
-        for old in [self.font, self.tab, self.front_tab, self.small, self.big, self.clock, self.icons].map(|f| HGDIOBJ(f.0)).into_iter().chain([self.field_brush, self.bar_brush].map(|b| HGDIOBJ(b.0))) {
-            let _ = unsafe { DeleteObject(old) };
+        self.free_fonts();
+        self.free_brushes();
+    }
+
+    fn free_fonts(&self) {
+        for old in [self.font, self.tab, self.small, self.big, self.clock, self.icons] {
+            let _ = unsafe { DeleteObject(old.into()) };
         }
+    }
+
+    fn free_brushes(&self) {
+        for old in [self.field_brush, self.bar_brush] {
+            let _ = unsafe { DeleteObject(old.into()) };
+        }
+    }
+
+    /// How solid the window is. A film or a game in full screen always is.
+    pub(super) fn shine(&self) {
+        let percent = if self.theme.plain() || self.restore.is_some() { 100 } else { OPACITIES[self.setting(Setting::Opacity)] };
+        let alpha = (percent as u32 * 255 / 100) as u8;
+        system::see_through(self.hwnd, if self.glass { alpha.min(185) } else { alpha });
     }
 
     pub(super) fn repaint(&self) {
@@ -387,7 +420,8 @@ impl App {
             Part::Reload => icon(if tab.busy() { icons::CLOSE } else { icons::RELOAD }, web, th.text),
             Part::Home => icon(icons::HOME, true, th.text),
             Part::Address => {
-                let round = (r.bottom - r.top) / 2;
+                // a little less than all of it, or it would stay round like a switch
+                let round = (r.bottom - r.top) / 2 - (ROUND.load(Relaxed) < 100) as i32;
                 fill_round(dc, r, round, th.field);
                 if unsafe { GetFocus() } == self.edit {
                     ring(dc, r, round, p(2), th.accent_text);
@@ -548,7 +582,7 @@ impl App {
             right -= p(20);
             self.icon(dc, icons::MOON, th.dim, RECT { left: right, right: right + p(20), ..r });
         }
-        self.label(dc, t.label(), if front { self.front_tab } else { self.tab }, if asleep { th.dim } else { th.text }, RECT { left, right, ..r }, DT_LEFT);
+        self.label(dc, t.label(), self.tab, if asleep { th.dim } else { th.text }, RECT { left, right, ..r }, DT_LEFT);
     }
 
     /// What is above the list of our own pages, and instead of it when there is nothing in it.
@@ -647,7 +681,9 @@ impl App {
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         unsafe {
             let dc = CreateCompatibleDC(Some(d.hDC));
-            let bmp = CreateCompatibleBitmap(d.hDC, w, h);
+            // in our own memory: GDI+ fetches a compatible one back from the driver for every shape, five times slower
+            let head = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+            let bmp = CreateDIBSection(None, &head, DIB_RGB_COLORS, &mut std::ptr::null_mut(), None, 0).unwrap_or_default();
             let old = SelectObject(dc, bmp.into());
             let all = RECT { left: 0, top: 0, right: w, bottom: h };
             FillRect(dc, &all, self.bar_brush);
@@ -695,6 +731,9 @@ impl App {
 
     /// `card`: the row is part of a group with a background, and is its first or last.
     pub(super) fn draw_row_on(&self, dc: HDC, row: &Row, r: RECT, hot: bool, focus: bool, card: Option<(bool, bool)>) {
+        if let Some(art) = row.art {
+            return self.draw_art(dc, art, row, r, hot, focus);
+        }
         if row.tile {
             return self.draw_tile(dc, row, r, hot, focus);
         }
@@ -796,9 +835,31 @@ pub(super) fn fill(dc: HDC, r: RECT, color: u32) {
     }
 }
 
+/// How much of the usual rounding corners get, in percent.
+static ROUND: AtomicI32 = AtomicI32::new(100);
+
+/// What is left of this rounding.
+pub(super) fn cut(radius: i32) -> i32 {
+    (radius * ROUND.load(Relaxed) / 100).max(1)
+}
+
+/// Draw with other corners than the ones that were chosen.
+pub(super) fn with_corners(percent: i32, draw: impl FnOnce()) {
+    let usual = ROUND.swap(percent, Relaxed);
+    draw();
+    ROUND.store(usual, Relaxed);
+}
+
+/// The corners of a window that Windows rounds itself.
+pub(super) fn corners(usual: DWM_WINDOW_CORNER_PREFERENCE) -> DWM_WINDOW_CORNER_PREFERENCE {
+    if ROUND.load(Relaxed) == 0 { DWMWCP_DONOTROUND } else { usual }
+}
+
 /// A smooth-edged rounded rectangle, to fill or to draw (GDI's own has jagged corners).
 fn rounded(dc: HDC, r: RECT, radius: i32, draw: impl FnOnce(*mut GpGraphics, *mut GpPath)) {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
+    // what is as round as it can be stays that way: switches, sliders, dots
+    let radius = if radius * 2 + 1 < w.min(h) { cut(radius) } else { radius };
     let d = (radius * 2).min(w).min(h);
     if d <= 0 {
         return;
@@ -825,6 +886,14 @@ pub(super) fn fill_round(dc: HDC, r: RECT, radius: i32, color: u32) {
         GdipFillPath(g, brush as _, path);
         GdipDeleteBrush(brush as _);
     });
+}
+
+/// Every point of `r` in the colour of its place, 0 to 1 to the right and down.
+pub(super) fn shade(dc: HDC, r: RECT, color: impl Fn(f32, f32) -> u32) {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    let dots: Vec<u32> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| color(x as f32 / (w - 1).max(1) as f32, y as f32 / (h - 1).max(1) as f32)).collect();
+    let head = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+    unsafe { StretchDIBits(dc, r.left, r.top, w, h, 0, 0, w, h, Some(dots.as_ptr() as _), &head, DIB_RGB_COLORS, SRCCOPY) };
 }
 
 /// Water as high as `r`, three calm layers of it. (0, 0) of `dc` is at `at`.

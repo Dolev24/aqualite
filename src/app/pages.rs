@@ -30,6 +30,8 @@ pub(super) enum Act {
     Note(Entry),
     /// The choices for one site.
     Site(String),
+    /// A theme that was saved.
+    Look(String),
     Clear(usize),
     Copy(String),
     /// Put this in the address bar.
@@ -56,6 +58,8 @@ pub(super) enum Gone {
     Cookies(String),
     Down(u32),
     Note(Entry),
+    /// A theme that was saved.
+    Look(String),
 }
 
 #[derive(Clone, PartialEq)]
@@ -83,6 +87,8 @@ pub(super) struct Row {
     pub bar: Option<u16>,
     /// Next to others instead of under them.
     pub tile: bool,
+    /// A picture of what it chooses.
+    pub art: Option<Art>,
     /// A suggestion that Enter opens when none is chosen, so it looks chosen then.
     pub enter: bool,
     /// Two next to each other where there is room.
@@ -91,7 +97,7 @@ pub(super) struct Row {
 
 impl Row {
     pub fn new(title: impl Into<String>, note: impl Into<String>, act: Act) -> Self {
-        Self { head: false, badge: None, title: title.into(), note: note.into(), right: String::new(), pill: false, act, on: None, gone: None, more: false, bar: None, tile: false, half: false, enter: false }
+        Self { head: false, badge: None, title: title.into(), note: note.into(), right: String::new(), pill: false, act, on: None, gone: None, more: false, bar: None, tile: false, art: None, half: false, enter: false }
     }
 
     pub fn head(title: impl Into<String>) -> Self {
@@ -115,6 +121,7 @@ impl Row {
     fn spoken(&self) -> String {
         let state = match (self.on, self.pill, &self.act) {
             _ if self.head => "heading".into(),
+            _ if self.art.is_some() && self.on.is_some() => if self.on == Some(true) { "chosen".into() } else { String::new() },
             (Some(on), ..) => format!("switch, {}", if on { "on" } else { "off" }),
             (_, true, _) => format!("{}, button", self.right),
             _ => match self.bar {
@@ -629,6 +636,10 @@ impl App {
     fn setting_rows(&self, w: &[String]) -> Vec<Row> {
         let mut out = vec![];
         for (name, more) in GROUPS {
+            if name == Setting::Theme.info().group {
+                out.extend(self.look_rows(w));
+                continue;
+            }
             let find = |i: &&Info| i.group == name && matches(w, &format!("{} {name}", i.name), &format!("{} {}", i.note, i.also));
             let extra: Vec<_> = self.extra_rows(name).into_iter().filter(|(_, also, r)| matches(w, &format!("{} {name}", r.title), &format!("{} {also}", r.note))).collect();
             let part = |hidden: bool| -> Vec<Row> {
@@ -836,6 +847,7 @@ impl App {
                 self.move_row(1);
             }
             Act::Down(n) => self.download_do(n, DownDo::Press),
+            Act::Look(text) => self.wear(&text),
             Act::Note(n) if n.url.is_empty() => self.handle(Ev::AskNote(n)),
             Act::Note(n) => self.open_at(n.url, how),
             Act::Site(url) => {
@@ -892,6 +904,10 @@ impl App {
             }
             Some(Gone::Engine(key)) => self.change_engines(|list| list.retain(|e| e.place != key)),
             Some(Gone::Down(n)) => self.download_do(n, DownDo::Remove),
+            Some(Gone::Look(name)) => {
+                let said = format!("Removed {}.", menus::clip(&name));
+                self.change_looks(|list| list.retain(|e| e.url != name), Some(said));
+            }
             Some(Gone::Note(n)) => {
                 let old = self.notes.clone();
                 self.change_notes(|list| list.retain(|x| *x != n), Some(old));
@@ -939,21 +955,25 @@ impl App {
             return;
         }
         let (at, i) = (self.scroll_goal(), self.selected_row());
-        self.fill_list();
-        self.scroll_back(at);
+        self.fill_from(at);
         if let Some(i) = i.filter(|_| !self.rows.is_empty()) {
             self.select_row(i.min(self.rows.len() - 1));
         }
     }
 
     pub(super) fn fill_list(&mut self) {
+        self.fill_from(0.);
+    }
+
+    /// `at`: how far down it is scrolled. By way of the top, the scroll bar would jump.
+    fn fill_from(&mut self, at: f64) {
         let Some(tab) = self.front() else { return };
         let kind = tab.kind;
         let query = if kind.hint().is_some() && kind != Kind::Notes { window_text(self.find) } else { String::new() };
         self.room = self.home_room();
         self.rows = self.rows_for(kind, &query);
         fill_box(self.list, &self.rows);
-        self.scroll = Scroll::default();
+        self.scroll = Scroll::at(at);
         self.place_list();
         if !query.is_empty() {
             if let Some(i) = self.rows.iter().position(|r| !r.head) {

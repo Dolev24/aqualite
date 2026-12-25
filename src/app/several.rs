@@ -310,7 +310,7 @@ pub fn open(from: HWND, new: New) -> Option<HWND> {
     let px = |v: i32| v * unsafe { GetDpiForWindow(hwnd) } as i32 / 96;
     frames::change(hwnd, |a| a.handle(Ev::Theme));
     if quiet() {
-        unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, WS_EX_TOOLWINDOW.0 as isize) }; // not in the taskbar either
+        unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_TOOLWINDOW.0 as isize) }; // not in the taskbar either
         put(hwnd, RECT { left: -5000, top: 100, right: -3720, bottom: 960 });
     }
     let mut how = SW_SHOWDEFAULT;
@@ -932,7 +932,7 @@ impl App {
     // ---- from one start to the next ----
 
     /// The rows of this window in `tabs.txt`. `mark`: with one before them for the window itself, as there are several.
-    fn session(&self, mark: bool) -> Vec<Entry> {
+    pub(super) fn session(&self, mark: bool) -> Vec<Entry> {
         let mut out = vec![];
         if mark {
             out.push(Entry { place: self.where_it_is().map_or(String::new(), |(r, max)| format!("{} {} {}", place_words(r, max), self.desk, self.parked as u8)), ..Entry::new(WINDOW, &self.name) });
@@ -942,7 +942,7 @@ impl App {
         out
     }
 
-    fn keep_session(&self, rows: Vec<Entry>) {
+    pub(super) fn keep_session(&self, rows: Vec<Entry>) {
         if SAVED.with_borrow(|s| *s != rows) {
             self.store.save_tabs(&rows);
             SAVED.set(rows);

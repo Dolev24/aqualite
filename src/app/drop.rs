@@ -386,7 +386,7 @@ impl App {
             // a little below the mouse, so that the line where it lands stays in sight
             let ghost = Ghost { hwnd, by: POINT { x: r.left - from.x, y: self.px(6) } };
             // Windows owns the region from here on
-            SetWindowRgn(hwnd, Some(CreateRoundRectRgn(0, 0, size.cx + 1, size.cy + 1, self.px(12), self.px(12))), false);
+            SetWindowRgn(hwnd, Some(CreateRoundRectRgn(0, 0, size.cx + 1, size.cy + 1, draw::cut(self.px(12)), draw::cut(self.px(12)))), false);
             let screen = GetDC(None);
             let dc = CreateCompatibleDC(Some(screen));
             let bmp = CreateCompatibleBitmap(screen, size.cx, size.cy);

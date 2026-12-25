@@ -1,5 +1,6 @@
-//! Volume of each tab, and the small pop-up under the speaker button to set it in.
-use super::{draw::fill_round, icons::Icon, *};
+//! Volume of each tab, and the small pop-up under the speaker button to set it in: the open tab, and all others below
+//! it on request.
+use super::{draw::{fill, fill_round, ring}, icons::Icon, *};
 use crate::{frames::{push_to, top}, sound::{Meter, name_sessions, shown}};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 
@@ -7,16 +8,36 @@ pub enum Input {
     Playing(u32, bool),
     /// Whether everything a tab plays refuses to go above 100%.
     Limited(u32, bool),
+    /// For a tab in any window, from the pop-up.
+    Set(u32, Change),
+    /// The same while its slider is held: the page hears of it a moment later, with `Set`.
+    Slide(u32, i32),
+    /// Another window changed a volume.
+    Changed,
     Tick,
     Key(VIRTUAL_KEY),
-    Click(i32),
+    Click(POINT),
     Drag(i32),
+    Drop,
+    /// The mouse is on this row.
+    Over(usize),
     /// How far, and where on the screen unless it is the pop-up's.
     Wheel(i32, Option<POINT>),
     Close,
 }
 
+#[derive(Clone, Copy)]
+pub enum Change {
+    To(i32),
+    Step(bool),
+    Toggle,
+}
+
 const MAX: i32 = 800;
+/// Among the ids of tabs in `Sound::rows`: the row that shows or hides the other tabs. Id 0 is the panel's.
+const ALL: u32 = 0;
+/// The pop-up, at 100% scaling.
+const WIDE: i32 = 320;
 const TIMER: usize = 6; // the others are in main.rs
 
 /// Lasts as long as the tab, also while its page is shut down.
@@ -77,6 +98,14 @@ impl Volume {
         });
     }
 
+    fn change(&mut self, how: Change) {
+        match how {
+            Change::To(percent) => self.set(percent),
+            Change::Step(up) => self.step(up),
+            Change::Toggle => self.toggle(),
+        }
+    }
+
     pub fn toggle(&mut self) {
         if self.percent == 0 {
             self.set(20); // there is nothing to go back to, so something quiet
@@ -102,12 +131,28 @@ fn from_slider(x: i32, len: i32) -> i32 {
     }
 }
 
-/// A list box with a single row, so it takes the keyboard and has a text for screen readers.
+/// A list box, so it takes the keyboard and has texts for screen readers.
 #[derive(Default)]
 pub(super) struct Sound {
     popup: HWND,
     open: bool,
-    drag: bool,
+    /// The other tabs are listed too.
+    wide: bool,
+    /// The tab of each row: the open one, `ALL`, then the others. Fixed while it is open, so nothing moves under the mouse.
+    rows: Vec<u32>,
+    /// What the list box holds now.
+    texts: Vec<String>,
+    /// How many other tabs there are, listed or not.
+    others: usize,
+    /// Wide and high, without the scroll bar.
+    size: (i32, i32),
+    /// The row that has the keyboard, or that the mouse went to since.
+    at: usize,
+    /// The tab whose slider is held.
+    drag: Option<u32>,
+    /// What its page wasn't told yet.
+    slid: Option<i32>,
+    told: Option<Instant>,
     wheel: i32,
     meter: Meter,
     level: f32,
@@ -118,22 +163,47 @@ extern "system" fn tick(h: HWND, _: u32, _: usize, _: u32) {
     push_to(top(h), Ev::Sound(Input::Tick));
 }
 
+/// The row of the pop-up at a place in it, or `on_screen`.
+fn row_at(h: HWND, mut p: POINT, on_screen: bool) -> Option<usize> {
+    unsafe {
+        if on_screen {
+            let _ = ScreenToClient(h, &mut p);
+        }
+        let hit = SendMessageW(h, LB_ITEMFROMPOINT, None, Some(LPARAM((p.y << 16 | p.x & 0xffff) as isize))).0;
+        (hit >> 16 == 0).then_some(hit as usize & 0xffff)
+    }
+}
+
 extern "system" fn popup_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
-    let x = lp.0 as i16 as i32;
+    let at = POINT { x: lp.0 as i16 as i32, y: (lp.0 >> 16) as i16 as i32 };
     let push = |input| push_to(top(h), Ev::Sound(input));
     push(match msg {
+        WM_SETCURSOR if crate::cursor::show(h, wp, lp) => return LRESULT(1),
         WM_KEYDOWN => Input::Key(VIRTUAL_KEY(wp.0 as u16)),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             unsafe { SetCapture(h) };
-            Input::Click(x)
+            Input::Click(at)
         }
-        WM_MOUSEMOVE if wp.0 & 1 != 0 => Input::Drag(x),
+        WM_MOUSEMOVE if wp.0 & 1 != 0 => {
+            // at once: Windows only paints when no more messages wait, and a moving mouse keeps sending them
+            push(Input::Drag(at.x));
+            frames::drain();
+            let _ = unsafe { UpdateWindow(h) };
+            return LRESULT(0);
+        }
+        // over the other tabs it scrolls
+        WM_VSCROLL | WM_MOUSEWHEEL if msg == WM_VSCROLL || row_at(h, at, true).is_some_and(|i| i > 0) => return unsafe {
+            let done = DefSubclassProc(h, msg, wp, lp);
+            let _ = InvalidateRect(Some(h), None, false); // the frame stays where it is
+            done
+        },
         WM_MOUSEWHEEL => Input::Wheel((wp.0 >> 16) as i16 as i32, None),
+        WM_MOUSEMOVE if let Some(i) = row_at(h, at, false) => Input::Over(i),
         WM_CHAR | WM_MOUSEMOVE => return LRESULT(0),
         WM_ERASEBKGND => return LRESULT(1), // the row covers it all, and Windows would make it white first
         WM_LBUTTONUP => {
             let _ = unsafe { ReleaseCapture() };
-            return LRESULT(0);
+            Input::Drop
         }
         _ => {
             if msg == WM_KILLFOCUS {
@@ -143,6 +213,11 @@ extern "system" fn popup_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usiz
         }
     });
     LRESULT(0)
+}
+
+/// Goes to the window that has the tab.
+fn set(id: u32, how: Change) {
+    frames::push(Ev::Sound(Input::Set(id, how)));
 }
 
 impl App {
@@ -168,30 +243,81 @@ impl App {
                 }
             }),
             Input::Wheel(by, at) => self.sound_wheel(by, at),
+            Input::Set(id, how) => self.change_sound(id, |v| v.change(how)),
+            Input::Slide(id, percent) => {
+                if let Some(t) = self.tab(id) {
+                    t.sound.set(percent);
+                }
+                // only its row: the list's own text follows with `Set`
+                if let Some(i) = self.sound.rows.iter().position(|r| *r == id) {
+                    self.redraw_sound(i);
+                }
+                frames::push_others(|| Ev::Sound(Input::Changed));
+            }
             Input::Close => drop(self.close_sound()),
             _ if !self.sound.open => {}
-            Input::Tick => self.meter_tick(),
+            Input::Tick => {
+                self.tell_slid();
+                self.meter_tick();
+            }
             Input::Key(VK_ESCAPE) => drop(self.close_sound()),
-            Input::Key(VK_SPACE) => self.change_front(Volume::toggle),
-            Input::Key(k @ (VK_LEFT | VK_RIGHT)) => self.change_front(|v| v.step(k == VK_RIGHT)),
-            Input::Key(_) => {}
-            Input::Click(x) => {
-                let end = self.slider().1 + self.px(12);
-                self.sound.drag = (self.px(44)..end).contains(&x);
-                match self.sound.drag {
-                    true => self.slide_to(x),
-                    false if x >= end => self.change_front(|v| v.set(100)), // the number
-                    false => self.change_front(Volume::toggle),
+            Input::Changed => self.show_sound(),
+            Input::Key(k @ (VK_UP | VK_DOWN)) => self.sound_row(if k == VK_UP { self.sound.at.saturating_sub(1) } else { self.sound.at + 1 }),
+            Input::Key(k) => match (self.sound.rows.get(self.sound.at), k) {
+                (Some(&ALL), VK_SPACE | VK_RETURN) => self.widen_sound(),
+                (Some(&ALL), _) => {}
+                (Some(&id), VK_SPACE) => set(id, Change::Toggle),
+                (Some(&id), VK_LEFT | VK_RIGHT) => set(id, Change::Step(k == VK_RIGHT)),
+                _ => {}
+            },
+            Input::Click(p) => {
+                let Some((i, id)) = row_at(self.sound.popup, p, false).and_then(|i| Some((i, *self.sound.rows.get(i)?))) else { return };
+                self.sound_row(i);
+                let on_title = p.y < self.sound_rect(i).top + self.px(10) + self.tx(20);
+                match p.x {
+                    _ if id == ALL => self.widen_sound(),
+                    x if on_title && x >= self.px(WIDE - 64) => set(id, Change::To(100)), // the number
+                    _ if on_title => {}
+                    x if x < self.px(40) => set(id, Change::Toggle),
+                    x => {
+                        self.sound.drag = Some(id);
+                        self.slide_to(x);
+                    }
                 }
             }
-            Input::Drag(x) if self.sound.drag => self.slide_to(x),
-            Input::Drag(_) => {}
+            Input::Drag(x) => self.slide_to(x),
+            Input::Drop => {
+                self.tell_slid();
+                self.sound.drag = None;
+            }
+            Input::Over(i) if i == self.sound.at || i >= self.sound.rows.len() => {}
+            Input::Over(i) => {
+                let old = std::mem::replace(&mut self.sound.at, i);
+                [old, i].into_iter().for_each(|i| self.redraw_sound(i));
+            }
         }
     }
 
     fn slide_to(&mut self, x: i32) {
         let (from, to) = self.slider();
-        self.change_front(|v| v.set(from_slider(x - from, to - from)));
+        if let Some(id) = self.sound.drag {
+            let percent = from_slider(x - from, to - from);
+            self.sound.slid = Some(percent);
+            frames::push(Ev::Sound(Input::Slide(id, percent)));
+            // a fast mouse leaves the timer no turn
+            if self.sound.told.is_none_or(|t| t.elapsed().as_millis() >= 66) {
+                self.tell_slid();
+            }
+        }
+    }
+
+    /// The page and the rest of the window follow a held slider 15 times a second: telling a page takes far longer than
+    /// drawing the slider.
+    fn tell_slid(&mut self) {
+        if let (Some(id), Some(percent)) = (self.sound.drag, self.sound.slid.take()) {
+            self.sound.told = Some(Instant::now());
+            set(id, Change::To(percent));
+        }
     }
 
     fn sound_wheel(&mut self, by: i32, at: Option<POINT>) {
@@ -236,9 +362,8 @@ impl App {
         }
         self.apply_sound(id);
         self.hover = None; // so the tooltip is made again
-        if self.sound.open {
-            self.show_sound();
-        }
+        self.show_sound();
+        frames::push_others(|| Ev::Sound(Input::Changed));
         self.repaint();
     }
 
@@ -255,24 +380,69 @@ impl App {
     // ---- the pop-up ----
 
     pub(super) fn open_sound(&mut self) {
-        if self.sound.open || !self.tabs.get(self.active).is_some_and(|t| t.kind == Kind::Web) {
+        if self.sound.open {
+            return;
+        }
+        self.sound.wide = false; // one slider until somebody asks for more
+        self.sound.rows = self.sound_rows();
+        if self.sound.rows.is_empty() {
             return;
         }
         self.handle(Ev::ClosePanel);
         if self.sound.popup.is_invalid() {
-            let style = WS_CHILD | WS_BORDER | WINDOW_STYLE((LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT) as u32);
+            let style = WS_CHILD | WS_VSCROLL | WINDOW_STYLE((LBS_OWNERDRAWVARIABLE | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT) as u32);
             unsafe {
                 let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("LISTBOX"), w!("Sound"), style, 0, 0, 0, 0, Some(self.hwnd), None, None, None) else { return };
                 let _ = SetWindowSubclass(h, Some(popup_proc), 1, 0);
                 self.sound.popup = h;
             }
         }
-        self.sound.open = true;
+        (self.sound.open, self.sound.at) = (true, 0);
         self.show_sound();
         unsafe {
+            let _ = SetWindowTheme(self.sound.popup, if self.theme.dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, None);
             let _ = SetFocus(Some(self.sound.popup));
             SetTimer(Some(self.hwnd), TIMER, 66, Some(tick));
         }
+    }
+
+    /// The open tab first. The others, of all windows, only when asked for, and those that play before the rest.
+    fn sound_rows(&mut self) -> Vec<u32> {
+        let front = self.front().filter(|t| t.kind == Kind::Web).map(|t| t.id);
+        let mut others = vec![];
+        let mut add = |a: &App| others.extend(a.tabs.iter().filter(|t| t.kind == Kind::Web && Some(t.id) != front).map(|t| (!t.sound.shows(), t.id)));
+        add(self);
+        // leaves out this window, which is busy
+        let _ = frames::find(|_, a| { add(a); None::<()> });
+        others.sort_by_key(|o| o.0);
+        self.sound.others = others.len();
+        let mut rows = Vec::from_iter(front);
+        if !others.is_empty() {
+            rows.push(ALL);
+            rows.extend(others.iter().filter(|_| self.sound.wide).map(|o| o.1));
+        }
+        rows
+    }
+
+    fn widen_sound(&mut self) {
+        self.sound.wide = !self.sound.wide;
+        self.sound.rows = self.sound_rows();
+        self.show_sound();
+    }
+
+    /// Give a row the keyboard.
+    fn sound_row(&mut self, i: usize) {
+        self.sound.at = i.min(self.sound.rows.len().saturating_sub(1));
+        unsafe {
+            SendMessageW(self.sound.popup, LB_SETCURSEL, Some(WPARAM(self.sound.at)), None); // scrolls there, and tells screen readers
+            let _ = InvalidateRect(Some(self.sound.popup), None, false);
+        }
+    }
+
+    /// Something of a tab in any window.
+    fn of_tab<R>(&self, id: u32, f: impl Fn(&Tab) -> R) -> Option<R> {
+        let look = |a: &App| a.tabs.iter().find(|t| t.id == id).map(&f);
+        look(self).or_else(|| frames::find(|_, a| look(a)))
     }
 
     /// The window hands the keyboard to the page when it comes to the front; not while the pop-up is open.
@@ -288,7 +458,9 @@ impl App {
         if !std::mem::take(&mut self.sound.open) {
             return false;
         }
-        (self.sound.meter, self.sound.level) = (Meter::default(), 0.);
+        self.tell_slid();
+        (self.sound.meter, self.sound.level, self.sound.drag) = (Meter::default(), 0., None);
+        (self.sound.rows, self.sound.texts) = (vec![], vec![]);
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER);
             if GetFocus() == self.sound.popup {
@@ -305,75 +477,185 @@ impl App {
             self.close_sound();
         } else if self.sound.open {
             self.show_sound();
+            let _ = unsafe { InvalidateRect(Some(self.sound.popup), None, false) }; // the colours can be new
         }
     }
 
-    fn show_sound(&self) {
-        let Some((_, b)) = self.parts().into_iter().find(|x| x.0 == Part::Sound) else { return };
-        let Some(v) = self.tabs.get(self.active).map(|t| &t.sound) else { return };
-        let (h, w) = (self.sound.popup, self.px(280));
-        let text = HSTRING::from(format!("Volume {}%{}{}", v.percent, if v.muted { ", muted" } else { "" }, if v.limited { ". This site can't go above 100%" } else { "" }));
+    fn row_high(&self, i: usize) -> i32 {
+        match self.sound.rows.get(i) {
+            Some(&ALL) => self.tx(20) + self.px(20),
+            _ if i == 0 => self.tab_high() + self.px(16), // for the meter
+            _ => self.tab_high(),
+        }
+    }
+
+    /// A title with a slider below it.
+    fn tab_high(&self) -> i32 {
+        self.tx(20) + self.px(36)
+    }
+
+    fn sound_rect(&self, i: usize) -> RECT {
+        let mut r = RECT::default();
+        unsafe { SendMessageW(self.sound.popup, LB_GETITEMRECT, Some(WPARAM(i)), Some(LPARAM(&mut r as *mut _ as isize))) };
+        r
+    }
+
+    fn redraw_sound(&self, i: usize) {
+        let _ = unsafe { InvalidateRect(Some(self.sound.popup), Some(&self.sound_rect(i)), false) };
+    }
+
+    /// Up to date and in its place, if it is open.
+    fn show_sound(&mut self) {
+        let Some(b) = self.rect_of(Part::Sound).filter(|_| self.sound.open) else { return };
+        // a tab can close while it is listed
+        let mut rows = std::mem::take(&mut self.sound.rows);
+        let mut texts = vec![];
+        rows.retain(|id| {
+            let text = match *id {
+                ALL => Some(format!("All tabs, {}", if self.sound.wide { "shown" } else { "hidden" })),
+                id => self.of_tab(id, |t| {
+                    let v = &t.sound;
+                    let end = format!("{}%{}{}", v.percent, if v.muted { ", muted" } else { "" }, if v.limited { ". This site can't go above 100%" } else { "" });
+                    if texts.is_empty() { format!("Volume {end}") } else { format!("{}: {end}{}", t.label(), if v.playing { ", playing" } else { "" }) }
+                }),
+            };
+            texts.extend(text.clone());
+            text.is_some()
+        });
+        self.sound.rows = rows;
+        self.sound.at = self.sound.at.min(texts.len().saturating_sub(1));
+        let high: Vec<i32> = (0..texts.len()).map(|i| self.row_high(i)).collect();
+        let (h, w, room) = (self.sound.popup, self.px(WIDE), self.client().bottom - b.bottom - self.px(16));
+        let (all, other) = (high.iter().sum::<i32>(), self.tab_high());
+        // whole rows of the other tabs, so that none is cut off at the end of the list
+        let (tall, bar) = if all <= room { (all, 0) } else { ((room / other).max(2) * other, unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(self.hwnd)) }) };
         unsafe {
-            SendMessageW(h, LB_RESETCONTENT, None, None);
-            SendMessageW(h, LB_ADDSTRING, None, Some(LPARAM(text.as_ptr() as isize)));
-            SendMessageW(h, LB_SETITEMHEIGHT, None, Some(LPARAM(self.px(72) as isize)));
-            let _ = SetWindowPos(h, Some(HWND_TOP), b.right - w, b.bottom + self.px(4), w, self.px(72) + 2, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            if texts != self.sound.texts {
+                let top = SendMessageW(h, LB_GETTOPINDEX, None, None).0 as usize;
+                let old = std::mem::take(&mut self.sound.texts);
+                let same = old.len() == texts.len();
+                SendMessageW(h, WM_SETREDRAW, Some(WPARAM(0)), None);
+                if !same {
+                    SendMessageW(h, LB_RESETCONTENT, None, None);
+                }
+                let new: Vec<usize> = (0..texts.len()).filter(|&i| !same || old[i] != texts[i]).collect();
+                for &i in &new {
+                    if same {
+                        SendMessageW(h, LB_DELETESTRING, Some(WPARAM(i)), None);
+                    }
+                    SendMessageW(h, LB_INSERTSTRING, Some(WPARAM(i)), Some(LPARAM(HSTRING::from(&texts[i]).as_ptr() as isize)));
+                    SendMessageW(h, LB_SETITEMHEIGHT, Some(WPARAM(i)), Some(LPARAM(high[i] as isize)));
+                }
+                SendMessageW(h, LB_SETCURSEL, Some(WPARAM(self.sound.at)), None);
+                SendMessageW(h, LB_SETTOPINDEX, Some(WPARAM(top)), None);
+                SendMessageW(h, WM_SETREDRAW, Some(WPARAM(1)), None);
+                if same {
+                    // a slider that moves is one row to draw, not all of them
+                    let _ = ValidateRect(Some(h), None);
+                    new.iter().for_each(|&i| self.redraw_sound(i));
+                }
+                self.sound.texts = texts;
+            }
+            let _ = SetWindowPos(h, Some(HWND_TOP), b.right - w - bar, b.bottom + self.px(8), w + bar, tall, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            if std::mem::replace(&mut self.sound.size, (w, tall)) != (w, tall) {
+                // Windows owns the region from here on
+                SetWindowRgn(h, Some(CreateRoundRectRgn(0, 0, w + bar + 1, tall + 1, self.px(20), self.px(20))), true);
+            }
         }
     }
 
     fn meter_tick(&mut self) {
-        let Some(tab) = self.tabs.get(self.active) else { return };
-        let Some(page) = tab.page() else { return };
         self.sound.ticks += 1;
-        if self.sound.ticks % 8 == 0 && tab.sound.percent > 100 {
-            page.ask_limited(tab.id);
+        if self.sound.ticks % 8 == 0 {
+            for &id in &self.sound.rows {
+                self.of_tab(id, |t| if let Some(p) = t.page().filter(|_| t.sound.percent > 100 && !t.suspended) { p.ask_limited(id) });
+            }
+            // titles change and tabs close
+            if self.sound.wide {
+                self.show_sound();
+            }
         }
-        let new = shown(self.sound.meter.peak(page.browser()), self.sound.level);
+        let front = self.front().filter(|t| t.kind == Kind::Web).and_then(|t| t.page()).map(|p| p.browser());
+        let Some(browser) = front else { return };
+        let new = shown(self.sound.meter.peak(browser), self.sound.level);
         if (new - self.sound.level).abs() > 0.004 {
             self.sound.level = new;
-            let _ = unsafe { InvalidateRect(Some(self.sound.popup), None, false) };
+            self.redraw_sound(0); // the others have no meter
         }
     }
 
     /// Where the middle of the slider's handle is at 0% and at 800%.
     fn slider(&self) -> (i32, i32) {
-        (self.px(55), self.px(280 - 66))
+        (self.px(51), self.px(WIDE - 22))
     }
 
     /// False if `d` belongs to another list box.
     pub fn draw_sound(&self, d: &DRAWITEMSTRUCT) -> bool {
         if d.hwndItem == self.sound.popup {
-            self.off_screen(d, |dc, r| self.draw_box(dc, r));
+            self.off_screen(d, |dc, r| {
+                self.draw_box(dc, r, d.itemID as usize);
+                // this row's part of the frame around them all
+                let (top, (w, tall)) = (d.rcItem.top, self.sound.size);
+                ring(dc, RECT { left: 0, top: -top, right: w, bottom: tall - top }, self.px(10), self.px(1).max(1), self.theme.control);
+            });
         }
         d.hwndItem == self.sound.popup
     }
 
-    fn draw_box(&self, dc: HDC, r: RECT) {
-        let Some(v) = self.tabs.get(self.active).map(|t| &t.sound) else { return };
+    fn draw_box(&self, dc: HDC, r: RECT, i: usize) {
+        let Some(&id) = self.sound.rows.get(i) else { return };
         let (th, p) = (self.theme, |v| self.px(v));
-        let row = RECT { bottom: p(52), ..r };
-        let color = if v.silent() { th.dim } else { th.text };
-        self.icon(dc, v.icon(), color, RECT { left: p(8), right: p(40), ..row });
-        self.label(dc, &format!("{}%", v.percent), self.font, color, RECT { right: r.right - p(12), ..row }, DT_RIGHT);
+        if i > 0 && i == self.sound.at {
+            fill_round(dc, RECT { left: p(5), top: p(3), right: r.right - p(5), bottom: r.bottom - p(3) }, p(8), th.hover);
+        }
+        let start = RECT { left: p(12), right: p(32), ..r };
+        // between two tabs, and above "All tabs"
+        if i > 0 && self.sound.rows[i - 1] != ALL {
+            fill(dc, RECT { left: p(12), right: r.right - p(12), bottom: p(1).max(1), ..r }, th.control);
+        }
+        if id == ALL {
+            self.icon(dc, icons::TABS, th.dim, start);
+            self.label(dc, "All tabs", self.font, th.text, RECT { left: p(42), right: r.right - p(80), ..r }, DT_LEFT);
+            self.label(dc, &self.sound.others.to_string(), self.small, th.dim, RECT { left: r.right - p(80), right: r.right - p(38), ..r }, DT_RIGHT);
+            return self.icon(dc, if self.sound.wide { icons::UP } else { icons::DOWN }, th.dim, RECT { left: r.right - p(34), right: r.right - p(12), ..r });
+        }
+        let Some((v, title, url, icon)) = self.of_tab(id, |t| (t.sound, t.label().to_string(), t.url.clone(), t.icon)) else { return };
+        let ink = if v.silent() { th.dim } else { th.text };
+        // whose sound it is
+        let line = RECT { top: p(8), bottom: p(8) + self.tx(20), ..r };
+        // one that wasn't opened since the start has no picture of its own yet
+        let kept = || self.face(pages::short(&url), p(16)).map(|f| f.icon);
+        match Some(icon).filter(|i| !i.is_invalid()).or_else(kept) {
+            Some(icon) => drop(unsafe { DrawIconEx(dc, p(14), (line.top + line.bottom - p(16)) / 2, icon, p(16), p(16), 0, None, DI_NORMAL) }),
+            None => self.icon(dc, icons::GLOBE, th.dim, RECT { top: line.top, bottom: line.bottom, ..start }),
+        }
+        let name = RECT { left: p(42), right: r.right - p(68), ..line };
+        if v.limited {
+            self.label(dc, "This site can't go above 100%", self.small, th.dim, name, DT_LEFT);
+        } else {
+            self.label(dc, &title, if i == 0 { self.font } else { self.small }, th.text, name, DT_LEFT);
+        }
+        self.label(dc, &format!("{}%", v.percent), self.font, ink, RECT { left: name.right, right: r.right - p(14), ..line }, DT_RIGHT);
+        // how loud it is
+        let y = line.bottom + p(14);
+        self.icon(dc, v.icon(), ink, RECT { top: y - p(10), bottom: y + p(10), ..start });
         let (from, to) = self.slider();
-        let (mid, x, y) = (from + to_slider(100, to - from), from + to_slider(v.percent, to - from), p(26));
+        let (mid, x) = (from + to_slider(100, to - from), from + to_slider(v.percent, to - from));
         let bar = |left, right, half, color| fill_round(dc, RECT { left, right, top: y - half, bottom: y + half }, half, color);
         let color = if v.silent() { th.dim } else { th.accent_text };
-        bar(mid - p(1), mid + p(1), p(7), th.dim);
+        bar(mid - p(1), mid + p(1), p(6), th.dim);
         bar(from - p(7), to + p(7), p(2), th.off);
         bar(from - p(7), x, p(2), color);
         bar(x - p(7), x + p(7), p(7), color);
-        if v.limited {
-            self.label(dc, "This site can't go above 100%", self.small, th.dim, RECT { left: p(48), top: p(44), bottom: p(68), ..r }, DT_LEFT);
-        } else {
-            let level = RECT { left: p(48), top: p(54), right: r.right - p(12), bottom: p(57) };
+        if i == 0 {
+            let level = RECT { left: from - p(7), top: y + p(17), right: to + p(7), bottom: y + p(20) };
             fill_round(dc, level, p(1), th.hover);
             fill_round(dc, RECT { right: level.left + ((level.right - level.left) as f32 * self.sound.level) as i32, ..level }, p(1), th.accent_text);
         }
     }
 
     pub(super) fn sound_tip(&self) -> String {
-        let Some(v) = self.tabs.get(self.active).map(|t| &t.sound) else { return String::new() };
+        let Some(v) = self.front().filter(|t| t.kind == Kind::Web).map(|t| &t.sound) else { return "Volume of all tabs".into() };
         if v.muted { "Sound: muted".into() } else { format!("Sound: {}%", v.percent) }
     }
 
@@ -385,6 +667,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+use std::time::Instant;
 
     #[test]
     fn volume() {

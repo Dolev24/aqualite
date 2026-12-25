@@ -225,6 +225,7 @@ fn say(h: HWND, input: Input) {
 extern "system" fn popup_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_SETCURSOR if crate::cursor::show(h, wp, lp) => return LRESULT(1),
             WM_ACTIVATE if wp.0 & 0xffff == 0 => say(h, Input::Close),
             WM_CLOSE => {
                 say(h, Input::Close);

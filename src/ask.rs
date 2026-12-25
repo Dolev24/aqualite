@@ -1,5 +1,5 @@
 //! Questions and messages. Each runs its own message loop, so they wait in a queue until nothing else is going on.
-use crate::{WM_ASK, app::{Card, Ev, show_card}, frames::{BUS, all, here, push_to}};
+use crate::{WM_ASK, app::{Card, Colour, Ev, read_colour, show_card}, frames::{BUS, all, here, push_to}};
 use std::{cell::RefCell, collections::VecDeque, path::{Path, PathBuf}};
 use windows::{
     Win32::{
@@ -18,6 +18,8 @@ pub enum Ask {
     Confirm { main: String, more: String, yes: &'static str, no: &'static str, then: Ev, other: Option<Ev> },
     /// `fits` says whether what is typed can be used, and if not, `rule` explains it.
     Text { label: String, text: String, fits: fn(&str) -> bool, rule: &'static str, then: Then<String> },
+    /// A colour of the theme, and the one chosen now, if any.
+    Colour(Colour, String),
     Folder { title: String, then: Then<PathBuf> },
     /// The kinds of files, as "*.htm;*.html".
     File { title: String, kinds: &'static str, then: Then<PathBuf> },
@@ -75,6 +77,13 @@ pub fn run() {
                 push(then(t.trim().into()));
             }
         }
+        Ask::Colour(c, text) => {
+            let mut card = Card { main: c.name(), more: "Leave the box empty for the theme's own colour", buttons: &["Save", "Cancel"], text: Some((text, |t| t.is_empty() || read_colour(t).is_some(), "Six digits or letters up to F, like #1a2b3c")), colour: Some(c) };
+            match (show_card(hwnd, &mut card), card.text) {
+                (0, Some((t, ..))) => push(Ev::SetText(c.key(), read_colour(&t).map_or(String::new(), |c| format!("#{c:06x}")))),
+                _ => push(Ev::TryColour(None, hwnd)),
+            }
+        }
         Ask::Folder { title, then } => drop(pick(hwnd, &title, None, true).map(|p| push(then(p)))),
         Ask::File { title, kinds, then } => drop(pick(hwnd, &title, Some(kinds), false).map(|p| push(then(p)))),
         Ask::Save { name, folder, then, other } => match save(hwnd, &name, folder.as_deref()) {
@@ -86,7 +95,7 @@ pub fn run() {
 
 /// Which button was pressed, and what was typed.
 fn card(hwnd: HWND, main: &str, more: &str, buttons: &[&str], text: Option<(String, fn(&str) -> bool, &'static str)>) -> (usize, Option<String>) {
-    let mut card = Card { main, more, buttons, text };
+    let mut card = Card { main, more, buttons, text, colour: None };
     SHOWN.set(main.into());
     let pressed = show_card(hwnd, &mut card);
     SHOWN.take();

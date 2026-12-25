@@ -19,7 +19,9 @@ pub(super) enum Undo {
     /// So many closed tabs.
     Tabs(usize),
     Notes(Vec<Entry>),
-    Settings((Settings, store::Texts), serde_json::Value),
+    /// The themes that were saved.
+    Looks(Vec<Entry>),
+    Settings((Settings, store::Texts), Option<serde_json::Value>),
     /// What was chosen for the dark reader.
     Dark(serde_json::Value),
 }
@@ -560,6 +562,7 @@ impl App {
                 self.refill();
             }
             Undo::Notes(old) => self.change_notes(|list| *list = old, None),
+            Undo::Looks(old) => self.change_looks(|list| *list = old, None),
             Undo::Tabs(n) => (0..n).for_each(|_| self.reopen()),
             Undo::Dark(old) => {
                 crate::dark::with(|p| p.swap(Some(old)));
@@ -567,7 +570,9 @@ impl App {
             }
             Undo::Settings(old, look) => {
                 self.store.swap_settings(Some(old));
-                crate::dark::with(|p| p.swap(Some(look)));
+                if let Some(look) = look {
+                    crate::dark::with(|p| p.swap(Some(look)));
+                }
                 self.load_theme();
                 self.apply_settings();
                 self.refill();
@@ -608,7 +613,7 @@ impl App {
             let from = self.dir.join(f);
             !from.exists() || std::fs::copy(from, dir.join(f)).is_ok()
         };
-        let ok = std::fs::create_dir_all(&dir).is_ok() && ["bookmarks.txt", "notes.txt", "settings.txt", "dark.json"].into_iter().chain(SITE_FILES).all(copy);
+        let ok = std::fs::create_dir_all(&dir).is_ok() && ["bookmarks.txt", "notes.txt", "settings.txt", "themes.txt", "dark.json"].into_iter().chain(SITE_FILES).all(copy);
         self.saved(ok.then_some(dir), "Backup saved. Passwords and cookies are not in it.");
     }
 
@@ -622,6 +627,7 @@ impl App {
         }
         let other = Store::load(from.into(), true);
         let notes = other.read("notes.txt");
+        self.add_looks(other.read("themes.txt"));
         let marks = other.bookmarks.clone();
         self.store.change_bookmarks(|list| marks.into_iter().for_each(|b| if !list.iter().any(|x| x.url == b.url) { list.push(b) }));
         self.change_notes(|list| notes.into_iter().for_each(|n| if !list.contains(&n) { list.push(n) }), None);

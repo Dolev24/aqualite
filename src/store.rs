@@ -88,7 +88,7 @@ pub struct Store {
 }
 
 pub type Texts = BTreeMap<String, String>;
-const TEXTS: [&str; 13] = ["translate", "deepl", "proxy", "language", "dock", "hidden", "reader", "home", "search", "downloads", "seen", "backdrop", "opens"];
+const TEXTS: [&str; 17] = ["owncolour", "owntabs", "owntext", "ownaccent", "translate", "deepl", "proxy", "language", "dock", "hidden", "reader", "home", "search", "downloads", "seen", "backdrop", "opens"];
 
 /// Between the names of a folder and one inside it.
 pub const INSIDE: &str = " / ";
@@ -235,6 +235,11 @@ impl Store {
         self.read_settings();
         self.texts.insert(name.into(), value.into());
         self.save_settings();
+    }
+
+    /// To put back with `swap_settings`.
+    pub fn copy_settings(&self) -> (Settings, Texts) {
+        (self.settings.clone(), self.texts.clone())
     }
 
     pub fn into_settings(self) -> (Settings, Texts) {

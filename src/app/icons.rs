@@ -2,7 +2,7 @@
 //! scaling, and look the same on Windows 10 and 11.
 use super::*;
 use windows::Win32::Graphics::GdiPlus::{
-    DashCapRound, GdipAddPathArc, GdipAddPathBezier, GdipAddPathLine, GdipClosePathFigure, GdipCreatePen1, GdipDeletePen, GdipDrawPath, GdipScaleWorldTransform,
+    DashCapRound, GpPath, GdipAddPathArc, GdipAddPathBezier, GdipAddPathLine, GdipClosePathFigure, GdipCreatePen1, GdipDeletePen, GdipDrawPath, GdipScaleWorldTransform,
     GdipSetPenLineCap197819, GdipSetPenLineJoin, GdipSetPixelOffsetMode, GdipStartPathFigure, GdipTranslateWorldTransform, LineCapRound, LineJoinRound,
     MatrixOrderPrepend, PixelOffsetModeHalf, UnitWorld,
 };
@@ -107,6 +107,36 @@ fn parse(icon: &str) -> Vec<(char, Vec<f32>)> {
     out
 }
 
+/// Add the lines of `shape` to a path.
+pub fn trace(path: *mut GpPath, shape: &str) {
+    unsafe {
+        let (mut x, mut y) = (0., 0.);
+        for (step, n) in &parse(shape) {
+            match (step, &n[..]) {
+                ('M', &[a, b]) => {
+                    GdipStartPathFigure(path);
+                    (x, y) = (a, b);
+                }
+                ('L', &[a, b]) => {
+                    GdipAddPathLine(path, x, y, a, b);
+                    (x, y) = (a, b);
+                }
+                ('C', &[a, b, c, d, e, f]) => {
+                    GdipAddPathBezier(path, x, y, a, b, c, d, e, f);
+                    (x, y) = (e, f);
+                }
+                ('A', &[a, b, w, h, from, by]) => {
+                    GdipAddPathArc(path, a, b, w, h, from, by);
+                    let end = (from + by).to_radians();
+                    (x, y) = (a + w / 2. * (1. + end.cos()), b + h / 2. * (1. + end.sin()));
+                }
+                ('Z', _) => drop(GdipClosePathFigure(path)),
+                _ => {}
+            }
+        }
+    }
+}
+
 impl App {
     /// In the middle of `r`, 16 px wide and with 1.5 px lines at 100% scaling.
     pub fn icon(&self, dc: HDC, icon: Icon, color: u32, r: RECT) {
@@ -115,7 +145,6 @@ impl App {
 
     pub fn icon_of(&self, dc: HDC, icon: Icon, color: u32, r: RECT, size: i32) {
         let (left, top) = ((r.left + r.right - size) / 2, (r.top + r.bottom - size) / 2);
-        let steps = parse(icon.0);
         let (mut g, mut path, mut pen, mut brush) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
         unsafe {
             GdipCreateFromHDC(dc, &mut g);
@@ -124,31 +153,8 @@ impl App {
             GdipTranslateWorldTransform(g, left as f32, top as f32, MatrixOrderPrepend);
             GdipScaleWorldTransform(g, size as f32 / 16., size as f32 / 16., MatrixOrderPrepend);
             GdipCreatePath(FillModeAlternate, &mut path);
-            let (mut x, mut y) = (0., 0.);
-            for (step, n) in &steps {
-                match (step, &n[..]) {
-                    ('M', &[a, b]) => {
-                        GdipStartPathFigure(path);
-                        (x, y) = (a, b);
-                    }
-                    ('L', &[a, b]) => {
-                        GdipAddPathLine(path, x, y, a, b);
-                        (x, y) = (a, b);
-                    }
-                    ('C', &[a, b, c, d, e, f]) => {
-                        GdipAddPathBezier(path, x, y, a, b, c, d, e, f);
-                        (x, y) = (e, f);
-                    }
-                    ('A', &[a, b, w, h, from, by]) => {
-                        GdipAddPathArc(path, a, b, w, h, from, by);
-                        let end = (from + by).to_radians();
-                        (x, y) = (a + w / 2. * (1. + end.cos()), b + h / 2. * (1. + end.sin()));
-                    }
-                    ('Z', _) => drop(GdipClosePathFigure(path)),
-                    _ => {}
-                }
-            }
-            if steps[0].0 == 'F' {
+            trace(path, icon.0);
+            if icon.0.starts_with('F') {
                 GdipCreateSolidFill(0xff000000 | color, &mut brush);
                 GdipFillPath(g, brush as _, path);
                 GdipDeleteBrush(brush as _);

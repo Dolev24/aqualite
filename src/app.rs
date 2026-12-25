@@ -14,6 +14,7 @@ mod faces;
 pub mod icons;
 mod layout;
 mod library;
+mod looks;
 mod menus;
 mod pages;
 mod popup;
@@ -40,7 +41,7 @@ pub use {access::{answer, over}, drop::{Thing, accept, refuse}};
 #[cfg(debug_assertions)]
 pub use drop::pretend;
 use split::Split;
-pub use theme::{AS_WINDOWS, HUES, THEMES};
+pub use theme::{AS_WINDOWS, Colour, HUES, OWN_ACCENT, THEMES, read_colour};
 pub use volume::Input;
 
 use crate::{
@@ -49,6 +50,7 @@ use crate::{
 };
 use dark::DarkMenu;
 use library::{Down, Undo};
+use looks::Art;
 use menus::Menu;
 use pages::{Row, short};
 use scroll::Scroll;
@@ -86,7 +88,7 @@ pub enum Action {
     /// A key while a part of the window has the focus.
     PartKey(PartKey),
     Extensions, AddFromStore, AddFromFolder, UpdateExtensions, Choose(Setting), Set(Setting, usize), Update, NewEngine, NoticeButton, SplitWider(i32),
-    ImportMenu, Import(usize), ImportFile, Export, SetHome, SetSearch, SetFolder, OpenFolder, MakeDefault, Backup, Restore, Reset, Licences, HideStart, LastTabs, ClearFrom, ClearNow, RefreshLists, OwnRules, OwnLists, Backdrop, AddNote, CopyError, GetEngine,
+    ImportMenu, Import(usize), ImportFile, Export, SetHome, SetSearch, SetFolder, OpenFolder, MakeDefault, Backup, Restore, Reset, Licences, HideStart, LastTabs, ClearFrom, ClearNow, RefreshLists, OwnRules, OwnLists, Backdrop, SetColour(Colour), OwnLook, SaveLook, AddNote, CopyError, GetEngine,
     On(u32, TabDo), OnGroup(u32, GroupDo),
 }
 
@@ -207,6 +209,8 @@ pub enum Ev {
     WindowWheel(i32, POINT),
     ScrollBar(SCROLLBAR_COMMAND),
     RowHover(POINT),
+    /// The slider on the Settings page is held, with the mouse this far from the left.
+    RowSlide(i32),
     RowClick(POINT, How),
     RowRight(POINT),
     RightClick(POINT),
@@ -356,6 +360,12 @@ pub enum Ev {
     AskKey(Action),
     /// `None` is the one it came with.
     SetKey(Action, Option<String>),
+    /// A colour while it is being chosen; `None` when that is over.
+    TryColour(Option<(Colour, String)>, HWND),
+    /// Keep what the window looks like now as a theme with this name.
+    SaveLook(String),
+    AskLook(String),
+    RenameLook(String, String),
     Undo,
     /// Time to look whether what is being typed can load already.
     Ahead,
@@ -368,7 +378,7 @@ impl Ev {
         match self {
             Ev::PageReady(id, _) | Ev::Loading(id, _) | Ev::Instead(id, ..) | Ev::NewDocument(id) | Ev::Dark(id, _) | Ev::Kept(id) | Ev::Visited(id) | Ev::Failed(id, _) | Ev::Url(id, _) | Ev::Title(id, _) | Ev::CanMove(id, ..)
             | Ev::Icon(id, ..) | Ev::Zoomed(id, _) | Ev::Blocked(id) | Ev::CloseTab(id) | Ev::CloseAnyway(id) | Ev::FullScreen(id, _) | Ev::Download(id, ..) | Ev::Idle(id, ..) | Ev::Frozen(id)
-            | Ev::Typed(id, _) | Ev::PopupRefused(id) | Ev::OfferKey(id, _) | Ev::KeyUsed(id, _) | Ev::PageFocus(id) | Ev::Volume(id, _) | Ev::Sound(Input::Playing(id, _) | Input::Limited(id, _))
+            | Ev::Typed(id, _) | Ev::PopupRefused(id) | Ev::OfferKey(id, _) | Ev::KeyUsed(id, _) | Ev::PageFocus(id) | Ev::Volume(id, _) | Ev::Sound(Input::Playing(id, _) | Input::Limited(id, _) | Input::Set(id, _) | Input::Slide(id, _))
             | Ev::Answer(id, ..) | Ev::HidePart(id, ..) | Ev::Copied(id) | Ev::TranslationShown(id, ..) | Ev::TranslateAs(id, _) | Ev::Translated(id, _) | Ev::Gesture(id, ..) | Ev::Popup(Popup { opener: id, .. }, _) => Some(*id),
             _ => None,
         }
@@ -733,6 +743,8 @@ pub struct App {
     permits: Vec<Permit>,
     jars: Vec<privacy::Jar>,
     glass: bool,
+    /// A colour that is being chosen now.
+    trying: Option<(Colour, String)>,
     /// The tab in the side panel, and how wide that is.
     dock: Option<u32>,
     dock_wide: i32,
@@ -762,8 +774,6 @@ pub struct App {
     theme: Theme,
     font: HFONT,
     tab: HFONT,
-    /// The name of the tab in front.
-    front_tab: HFONT,
     small: HFONT,
     big: HFONT,
     clock: HFONT,
@@ -797,9 +807,9 @@ impl App {
             store, dir, bare, gone: false, desk: 0, parked: false, backdrop: Default::default(), asked: String::new(), asking: false, engine_words: Default::default(), peeking: false, side_open: false, name: String::new(), applied: Cell::new(0), picked: vec![], drag: None, drop_state: Default::default(), unread: Cell::new(0), engine_fault: String::new(), tabs: vec![], groups: vec![], active: 0, pair: None, first_tab: Cell::new(0), follow: Cell::new(true),
             panel: View::None, panel_id: web::PANELS + next_id(), panel_shown: false, jobs: vec![], panel_jar: 0, translating: None, fetching: false, clearing: 0, rows: vec![], drops: vec![], update: None, offered: None, bar_widths: vec![], menu: None, hover: None, focus: None, restore: None,
             page_full: false, on_top: false, tab_width: Cell::new(None), drop_mouse: POINT::default(), unfolded: vec![], folder: None,
-            clear: [true, true, true, true, false, false], clear_from: 0, permits: vec![], jars: vec![], glass: false, dock: None, dock_wide: 400, site_menu: None, processes: vec![], used: vec![], first_run, last_tabs: vec![], running: false, scale: 100, turned: 0, leaving: false,
-            sleep_after: Duration::ZERO, close_after: Duration::ZERO, channels_checked: None, sound: Sound::default(), unmark: None, dark: DarkMenu::default(), theme: look(0, 0, true, false, 0),
-            font: HFONT::default(), tab: HFONT::default(), front_tab: HFONT::default(), small: HFONT::default(), big: HFONT::default(), clock: HFONT::default(), icons: HFONT::default(), field_brush: HBRUSH::default(), bar_brush: HBRUSH::default(),
+            clear: [true, true, true, true, false, false], clear_from: 0, permits: vec![], jars: vec![], glass: false, trying: None, dock: None, dock_wide: 400, site_menu: None, processes: vec![], used: vec![], first_run, last_tabs: vec![], running: false, scale: 100, turned: 0, leaving: false,
+            sleep_after: Duration::ZERO, close_after: Duration::ZERO, channels_checked: None, sound: Sound::default(), unmark: None, dark: DarkMenu::default(), theme: look(0, 0, true, false, 0, [None; 4]),
+            font: HFONT::default(), tab: HFONT::default(), small: HFONT::default(), big: HFONT::default(), clock: HFONT::default(), icons: HFONT::default(), field_brush: HBRUSH::default(), bar_brush: HBRUSH::default(),
         };
         app.apply_settings();
         app
@@ -844,12 +854,18 @@ impl App {
         (self.sleep_after, self.close_after) = (Duration::from_secs(freeze.min(close)), Duration::from_secs(close));
     }
 
+    fn cursor(&self) -> crate::cursor::Look {
+        crate::cursor::Look { choice: self.setting(Setting::Cursor), size: self.setting(Setting::CursorSize), fade: self.setting(Setting::CursorFade), accent: self.theme.accent }
+    }
+
     /// Pass the settings on to the pages.
     fn sync_pages(&self) {
         let on = |s| self.on(s);
+        let cursor = self.cursor();
+        crate::cursor::choose(cursor);
         let version = web::set_options(web::Options {
             private: self.store.private, passwords: on(Setting::Passwords), forms: on(Setting::Forms), gpc: on(Setting::Gpc), no_autoplay: on(Setting::Autoplay), underline: on(Setting::Underline),
-            gestures: on(Setting::Gestures), letters: on(Setting::Letters), outline: on(Setting::Outline), json: on(Setting::Json), guard: on(Setting::Guard), slash: on(Setting::Slash), font: self.setting(Setting::PageFont), grey: on(Setting::Grey), hops: on(Setting::Hops), blend: on(Setting::Blend), site_keys: on(Setting::SiteKeys), mail: self.store.settings.get(Setting::Mail), https: on(Setting::Https), clean: on(Setting::CleanLinks), ahead: on(Setting::Ahead) && !self.store.private, notify: on(Setting::Notify), dev_tools: on(Setting::DevTools),
+            gestures: on(Setting::Gestures), letters: on(Setting::Letters), outline: on(Setting::Outline), json: on(Setting::Json), guard: on(Setting::Guard), slash: on(Setting::Slash), font: self.setting(Setting::PageFont), grey: on(Setting::Grey), cursor: crate::cursor::for_pages(cursor), hops: on(Setting::Hops), blend: on(Setting::Blend), site_keys: on(Setting::SiteKeys), mail: self.store.settings.get(Setting::Mail), https: on(Setting::Https), clean: on(Setting::CleanLinks), ahead: on(Setting::Ahead) && !self.store.private, notify: on(Setting::Notify), dev_tools: on(Setting::DevTools),
             ask_save: on(Setting::AskSave), darken: self.darkens(), dark_version: crate::dark::with(|p| p.version), trim: on(Setting::Trim), tracking: self.store.settings.get(Setting::Tracking),
             dark: match self.store.settings.get(Setting::PageLook) { 1 => false, 2 => true, _ => self.theme.dark },
             downloads: self.store.text("downloads").into(), engine: self.store.engine().0.into(),
@@ -1227,6 +1243,7 @@ impl App {
             Ev::WindowWheel(delta, at) => self.window_wheel(delta, at),
             Ev::ScrollBar(code) => self.bar_moved(code),
             Ev::RowHover(p) => self.row_hover(p),
+            Ev::RowSlide(x) => self.slide(x),
             Ev::RowClick(p, how) => self.row_click(p, how),
             Ev::RowRight(p) => {
                 if let Some(i) = self.row_at(p).filter(|i| !self.rows[*i].head) {
@@ -1411,7 +1428,7 @@ impl App {
                 self.say_with(format!("Saved {} in {name}.", many(n, "tab")), "Show", Ev::OpenFolder(name));
             }
             Ev::SetText(key, value) => {
-                let value = if matches!(key, "downloads" | "backdrop" | "proxy" | "language" | "deepl") || value.trim().is_empty() { value } else { resolve(&value, "").unwrap_or_default() };
+                let value = if matches!(key, "downloads" | "backdrop" | "proxy" | "language" | "deepl") || Colour::ALL.iter().any(|c| c.key() == key) || value.trim().is_empty() { value } else { resolve(&value, "").unwrap_or_default() };
                 self.store.set_text(key, value.trim());
                 if matches!(key, "proxy" | "language") {
                     self.say("It works from the next start of Aqualite.".into());
@@ -1419,8 +1436,28 @@ impl App {
                 if key == "search" {
                     self.store.set(Setting::Engine, crate::settings::OWN_ENGINE);
                 }
+                if key == Colour::Accent.key() {
+                    self.store.set(Setting::Accent, if value.trim().is_empty() { 0 } else { OWN_ACCENT });
+                }
+                if Colour::ALL.iter().any(|c| c.key() == key) {
+                    self.trying = None;
+                    self.load_theme();
+                }
                 self.apply_settings();
                 self.refill();
+            }
+            Ev::SaveLook(name) => self.save_look(&name),
+            Ev::AskLook(old) => ask(Ask::Text { label: "Name of the theme".into(), text: old.clone(), fits: |t| !t.trim().is_empty(), rule: "Type a name first.", then: Box::new(move |t| Ev::RenameLook(old, t)) }),
+            Ev::RenameLook(old, new) => self.rename_look(&old, &new),
+            Ev::TryColour(c, card) => {
+                self.trying = c;
+                self.load_colours();
+                for h in [self.hwnd, self.edit, self.find, self.list, self.notice] {
+                    let _ = unsafe { InvalidateRect(Some(h), None, false) };
+                }
+                if self.trying.is_some() {
+                    let _ = unsafe { PostMessageW(Some(card), WM_APP, WPARAM(0), LPARAM(0)) };
+                }
             }
             Ev::NewGroup(ids, name) => self.new_group(ids, name),
             Ev::News(n) => self.news_came(n),
@@ -1647,7 +1684,10 @@ impl App {
             Ev::Focus if unsafe { GetFocus() } != self.hwnd || self.focus.is_some() => {}
             Ev::Focus if self.keep_sound_focus() => {}
             Ev::Focus => self.focus_page(),
-            Ev::Theme => self.load_theme(),
+            Ev::Theme => {
+                self.load_theme();
+                self.sync_pages(); // the accent of Windows may be another one
+            }
             Ev::Repaint => {
                 self.repaint();
                 let _ = unsafe { InvalidateRect(Some(self.list), None, false) };
@@ -1910,7 +1950,7 @@ impl App {
             }
             Action::Glass => {
                 self.glass = !self.glass;
-                system::see_through(self.hwnd, self.glass);
+                self.shine();
             }
             Action::ShowButtons => self.handle(Ev::SetText("hidden", String::new())),
             Action::CopyClean => self.handle(Ev::Copy(tools::clean_url(&tab.url), "Address copied")),
@@ -2153,6 +2193,15 @@ impl App {
             Action::Export => ask(Ask::Save { name: "Bookmarks.html".into(), folder: None, then: Box::new(Ev::Export), other: None }),
             Action::SetHome => ask(Ask::Text { label: "Address of the home page. Leave it empty for the new tab page".into(), text: self.store.text("home").into(), fits: |t| t.trim().is_empty() || is_address(t), rule: "Type an address, such as example.com", then: Box::new(|t| Ev::SetText("home", t)) }),
             Action::SetSearch => ask(Ask::Text { label: "Address of your search engine, with %s in place of the words".into(), text: self.store.text("search").into(), fits: |t| is_address(t) && t.contains("%s"), rule: "Like https://example.com/search?q=%s", then: Box::new(|t| Ev::SetText("search", t)) }),
+            Action::SetColour(c) => ask(Ask::Colour(c, self.store.text(c.key()).into())),
+            Action::SaveLook => ask(Ask::Text { label: "Name of the theme. One you have already changes to this look".into(), text: String::new(), fits: |t| !t.trim().is_empty(), rule: "Type a name first.", then: Box::new(Ev::SaveLook) }),
+            Action::OwnLook => {
+                self.undo = Some(Undo::Settings(self.store.copy_settings(), None));
+                self.forget_colours();
+                self.load_theme();
+                self.refill();
+                self.say_with("The theme has its own colours again.".into(), "Undo", Ev::Undo);
+            }
             Action::SetFolder => ask(Ask::Folder { title: "Choose where to save files".into(), then: Box::new(|p| Ev::SetText("downloads", p.to_string_lossy().into())) }),
             Action::OpenFolder => {
                 let own = PathBuf::from(self.store.text("downloads"));
@@ -2170,7 +2219,7 @@ impl App {
             Action::Backup => ask(Ask::Folder { title: "Choose a folder for the backup".into(), then: Box::new(Ev::Backup) }),
             Action::Restore => ask(Ask::Folder { title: "Choose the folder with the backup".into(), then: Box::new(Ev::Restore) }),
             Action::Reset => {
-                self.undo = Some(Undo::Settings(self.store.swap_settings(None), crate::dark::with(|p| p.swap(None))));
+                self.undo = Some(Undo::Settings(self.store.swap_settings(None), Some(crate::dark::with(|p| p.swap(None)))));
                 self.load_theme();
                 self.apply_settings();
                 self.refill();
@@ -2246,13 +2295,38 @@ impl App {
         }
     }
 
+    /// Whether the user chose colours of their own. An accent goes with any theme, so that doesn't count.
+    fn has_colours(&self) -> bool {
+        Colour::ALL[..3].iter().any(|c| !self.store.text(c.key()).is_empty())
+    }
+
+    fn forget_colours(&mut self) {
+        Colour::ALL[..3].iter().for_each(|c| self.store.set_text(c.key(), ""));
+    }
+
     fn change_setting(&mut self, s: Setting, v: usize) {
         if s == Setting::Engine && v == crate::settings::OWN_ENGINE {
             return self.act(Action::SetSearch);
         }
+        if s == Setting::Accent && v == OWN_ACCENT {
+            return self.act(Action::SetColour(Colour::Accent));
+        }
+        if s == Setting::Theme && self.has_colours() {
+            // they would hide most of the theme that was just chosen
+            self.undo = Some(Undo::Settings(self.store.copy_settings(), None));
+            self.forget_colours();
+            self.say_with("Your own colours made way for the theme.".into(), "Undo", Ev::Undo);
+        }
+        if matches!(s, Setting::CursorSize | Setting::CursorFade) && self.setting(Setting::Cursor) == 0 {
+            self.store.set(Setting::Cursor, 1); // the one of Windows can't be changed; this is the one that Settings shows
+        }
         self.store.set(s, v);
-        if matches!(s, Setting::Theme | Setting::Accent) {
+        if matches!(s, Setting::Theme | Setting::Accent | Setting::Corners | Setting::Picture) {
             self.load_theme();
+        }
+        if s == Setting::Opacity {
+            self.shine();
+            return self.refill(); // a slider: nothing else follows it
         }
         self.apply_settings();
         self.show_address();
@@ -2282,7 +2356,7 @@ impl App {
                 self.load_theme();
                 self.apply_settings();
             }
-            "keys.txt" => {}
+            "keys.txt" | "themes.txt" => {}
             "engines.txt" | "containers.txt" | "follow.txt" => {}
             "tags.txt" => {}
             "closed.txt" => self.closed = self.store.read(name),

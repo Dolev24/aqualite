@@ -364,6 +364,8 @@ impl App {
         }
         if web {
             buttons.extend([(Part::Sound, 34), (Part::Dark, 34), (Part::Shield, 52), (Part::Star, 34)]);
+        } else if self.tabs.iter().any(|t| t.kind == Kind::Web) {
+            buttons.push((Part::Sound, 34)); // for the sound of the other tabs
         }
         for (part, w) in buttons.into_iter().filter(|b| self.wants(b.0)) {
             right -= p(w);
@@ -556,6 +558,7 @@ impl App {
                 let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
             }
         }
+        self.shine();
         (self.page_full, self.peeking) = (false, false);
         let watch = self.restore.is_some() && self.on(Setting::FullBar) && !self.bare;
         unsafe {

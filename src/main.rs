@@ -5,6 +5,7 @@ mod app;
 mod ask;
 mod clean;
 mod commands;
+mod cursor;
 mod dark;
 mod deepl;
 mod ext;
@@ -285,6 +286,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 SetCursor(LoadCursorW(None, if read_at(hwnd, App::on_divider2) == Some(true) { IDC_SIZENS } else { IDC_SIZEWE }).ok());
                 return LRESULT(1);
             }
+            WM_SETCURSOR if cursor::show(hwnd, wp, lp) => return LRESULT(1),
+            // a menu begins with the arrow of Windows and asks nobody
+            WM_ENTERIDLE if wp.0 == MSGF_MENU as usize => drop(cursor::show(hwnd, WPARAM(hwnd.0 as usize), LPARAM(HTCLIENT as isize))),
             WM_MOUSEWHEEL => push(Ev::WindowWheel((wp.0 >> 16) as i16 as i32, point(lp))),
             // someone wants a locked window back
             WM_QUERYOPEN if app::locked() => {
@@ -371,6 +375,8 @@ thread_local! {
     static PRESSED: std::cell::Cell<Option<POINT>> = const { std::cell::Cell::new(None) };
     /// The button went down on the list. Without that, letting it go is the rest of a click that only closed a menu.
     static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// It went down on a slider in the list, which follows until it comes up.
+    static SLIDES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The list of our own pages: `App` paints it and knows where its rows are.
@@ -424,6 +430,9 @@ unsafe fn paint_edit(hwnd: HWND) -> LRESULT {
         let brush = SendMessageW(top(hwnd), WM_CTLCOLOREDIT, Some(WPARAM(dc.0 as usize)), Some(LPARAM(hwnd.0 as isize)));
         FillRect(dc, &r, HBRUSH(brush.0 as _));
         DefSubclassProc(hwnd, WM_PRINTCLIENT, WPARAM(dc.0 as usize), LPARAM(PRF_CLIENT as isize));
+        if GetWindowTextLengthW(hwnd) == 0 || GetFocus() != hwnd {
+            read_at(top(hwnd), |a| a.draw_hint(hwnd, dc));
+        }
         let _ = BitBlt(screen, 0, 0, r.right, r.bottom, Some(dc), 0, 0, SRCCOPY);
         SelectObject(dc, old);
         let _ = DeleteObject(bmp.into());
@@ -436,8 +445,9 @@ unsafe fn paint_edit(hwnd: HWND) -> LRESULT {
 /// The address bar and the search box: an empty one says what it is for.
 extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
     unsafe {
-        // The box wipes its line before it writes the new text. So it keeps still for a letter, and paints off screen after it.
-        if matches!(msg, WM_CHAR | WM_KEYDOWN | WM_SETTEXT | EM_SETSEL) && IsWindowVisible(hwnd).as_bool() {
+        // The box wipes its line before it writes the new text, and draws at once when the keyboard comes or goes: in white, while
+        // `App` is busy with a change of tabs. So it keeps still for these, and paints off screen after them.
+        if matches!(msg, WM_CHAR | WM_KEYDOWN | WM_SETTEXT | EM_SETSEL | WM_SETFOCUS | WM_KILLFOCUS) && IsWindowVisible(hwnd).as_bool() {
             DefWindowProcW(hwnd, WM_SETREDRAW, WPARAM(0), LPARAM(0));
             let done = DefSubclassProc(hwnd, msg, wp, lp);
             DefWindowProcW(hwnd, WM_SETREDRAW, WPARAM(1), LPARAM(0));
@@ -447,14 +457,7 @@ extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: us
         if msg == WM_ERASEBKGND {
             return LRESULT(1);
         }
-        let done = if msg == WM_PAINT { paint_edit(hwnd) } else { DefSubclassProc(hwnd, msg, wp, lp) };
-        match msg {
-            WM_PAINT if GetWindowTextLengthW(hwnd) == 0 || GetFocus() != hwnd => drop(read_at(top(hwnd), |a| a.draw_hint(hwnd))),
-            // these draw without a WM_PAINT, over the hint
-            WM_SETFOCUS | WM_KILLFOCUS => drop(InvalidateRect(Some(hwnd), None, false)),
-            _ => {}
-        }
-        done
+        if msg == WM_PAINT { paint_edit(hwnd) } else { DefSubclassProc(hwnd, msg, wp, lp) }
     }
 }
 
@@ -596,6 +599,13 @@ fn own_key(msg: &MSG) -> bool {
         }
         WM_MOUSEMOVE if msg.hwnd == list => {
             let p = point(msg.lParam);
+            if SLIDES.get() {
+                if msg.wParam.0 & 1 != 0 {
+                    push(Ev::RowSlide(p.x));
+                    return true;
+                }
+                SLIDES.set(false);
+            }
             if let Some(from) = PRESSED.get().filter(|f| msg.wParam.0 & 1 != 0 && (p.x - f.x).abs().max((p.y - f.y).abs()) > 8) {
                 PRESSED.set(None);
                 push(Ev::RowDrag(from));
@@ -606,8 +616,18 @@ fn own_key(msg: &MSG) -> bool {
         // the list box would look for the row in the wrong place, so it never sees the buttons
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if msg.hwnd == list => {
             let _ = unsafe { SetFocus(Some(list)) };
+            if read_at(main, |a| a.slides_at(point(msg.lParam))) == Some(true) {
+                SLIDES.set(true);
+                unsafe { SetCapture(list) };
+                push(Ev::RowSlide(point(msg.lParam).x));
+                return true;
+            }
             PRESSED.set(Some(point(msg.lParam)));
             HELD.set(true);
+            true
+        }
+        WM_LBUTTONUP if msg.hwnd == list && SLIDES.take() => {
+            let _ = unsafe { ReleaseCapture() };
             true
         }
         WM_LBUTTONUP | WM_MBUTTONUP if msg.hwnd == list => {

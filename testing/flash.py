@@ -1,4 +1,4 @@
-"""python flash.py path\\to\\aqualite.exe [first | cards | lists | menus | window | opening]   Whether anything flashes while it changes, one
+"""python flash.py path\\to\\aqualite.exe [first | cards | lists | menus | window | opening | picker | switching]   Whether anything flashes while it changes, one
 part at a time or all. Its windows are real ones: run it on a desktop of its own. Parts can run at once, each with its own AQUALITE_PORT."""
 import http.server, os, shutil, sys, tempfile, threading, time
 part = sys.argv[2] if len(sys.argv) > 2 else ''
@@ -268,6 +268,75 @@ def window():
         bad.append('resizing')
 
 
+def picker():
+    """A colour follows the mouse, in the card and in the window behind it with its scroll bar."""
+    command('Settings')
+    box = seen('ListBox')[0]
+    for _ in range(4):  # down to the colours
+        u.PostMessageW(box, 0x20A, 0xff88 << 16, 300 << 16 | 400)
+        time.sleep(.1)
+    time.sleep(.6)
+    b, r = C.create_unicode_buffer(500), W.RECT()
+    for i in range(u.SendMessageW(box, 0x18B, 0, 0)):
+        u.SendMessageW(box, 0x189, i, C.addressof(b))
+        if b.value.startswith('Background,'):
+            break
+    u.SendMessageW(box, 0x198, i, C.addressof(r))
+    for m in (0x200, 0x201, 0x202):
+        u.PostMessageW(box, m, m == 0x201, (r.top + r.bottom) // 2 << 16 | 60)
+        time.sleep(.1)
+    time.sleep(1)
+    d = dialogs()[0]
+    at = lambda x, y: int(y * s) << 16 | int(x * s)
+    u.PostMessageW(d, 0x201, 1, at(200, 190))
+    time.sleep(.3)
+    shot(os.path.join(out, 'picker.png'), d)
+    # all that changes with the colour has two states; the marks are where they were a moment ago
+    for what, film in (('card', Film(d)), ('toolbar', Film(win())), ('address bar', Film(children(name='Edit')[0])), ('page', Film(box)), ('scroll bar', Film(seen('ScrollBar')[0]))):
+        flashes('picking a colour, ' + what, film, lambda n: u.PostMessageW(d, 0x200, 1, at(200, 190 if n % 2 else 196)))
+        flashes('a grey that is adjusted, ' + what, film, lambda n: u.PostMessageW(d, 0x200, 1, at(18, 140 if n % 2 else 144)))
+    u.PostMessageW(d, 0x202, 0, 0)
+    key(27, u.GetDlgItem(C.c_void_p(d), 10))
+    time.sleep(.5)
+    for i in range(u.SendMessageW(box, 0x18B, 0, 0)):
+        u.SendMessageW(box, 0x189, i, C.addressof(b))
+        if b.value.startswith('Window opacity'):
+            break
+    u.SendMessageW(box, 0x198, i, C.addressof(r))
+    slide = lambda n: [u.PostMessageW(box, m, 1, (r.top + r.bottom) // 2 << 16 | r.right - (300 if n % 2 else 200)) for m in (0x201, 0x200)]
+    flashes('opacity slider', Film(box), slide)
+    flashes('window while the slider moves', Film(win()), slide)
+    u.PostMessageW(box, 0x202, 0, 0)
+
+
+def switching():
+    """To an empty tab and back: the address bar takes and gives the keyboard, and is never white."""
+    command('New tab')
+    time.sleep(1)
+    shot(os.path.join(out, 'switching-tabs.png'))
+    edit = children(name='Edit')[0]
+    info = (C.c_uint32 * 18)(72)  # GUITHREADINFO
+    u.GetGUIThreadInfo(u.GetWindowThreadProcessId(C.c_void_p(win()), None), C.byref(info))
+    caret = C.cast(C.byref(info, 48), C.POINTER(C.c_void_p))[0]
+    print('ok  ' if caret == edit and info[1] & 1 else 'BAD ', 'the caret blinks in the address bar', flush=True)
+    if caret != edit or not info[1] & 1:
+        bad.append('caret')
+    film, worst, count, looks = Film(edit), 0, 0, 0
+    for turn in range(20):
+        pics, n = film.take(lambda: [click(100 if turn % 2 == 0 else 330, 20, m) for m in (0x201, 0x202)], .6)
+        looks += n
+        # an address has a few light letters, a white box is light all over
+        share = [sum(q.convert('L').histogram()[200:]) / (film.w * film.t) for q in pics]
+        if max(share) > .3:
+            count += 1
+        if max(share) > worst:
+            worst = max(share)
+            pics[share.index(worst)].save(os.path.join(out, 'switching.png'))
+    print('BAD ' if count else 'ok  ', f'switching to an empty tab and back: a white address bar in {count} of 20; {looks} looks, light: {worst:.2f}', flush=True)
+    if count:
+        bad.append('switching')
+
+
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Pages)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 # two sites, so the engine changes the process of the page
@@ -282,7 +351,7 @@ try:
     time.sleep(.5)
     s = u.GetDpiForWindow(C.c_void_p(win())) / 96
     shot(os.path.join(out, 'window.png'))
-    for f in (first, cards, lists, menus, window, opening):
+    for f in (first, cards, lists, menus, window, opening, picker, switching):
         if part in ('', f.__name__):
             f()
     print('exit', stop(p))

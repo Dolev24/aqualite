@@ -152,6 +152,8 @@ pub struct Options {
     pub dark_version: u32,
     /// All websites without colours.
     pub grey: bool,
+    /// From `cursor::for_pages`.
+    pub cursor: String,
     pub trim: bool,
     /// Basic, balanced or strict.
     pub tracking: usize,
@@ -243,6 +245,7 @@ pub struct Page {
     /// The registered `prefs` script.
     prefs: Script,
     pub dark: Dark,
+    pub cursor: crate::cursor::Shown,
 }
 
 /// Name of a script that runs in every document to come, so that it can be taken away again.
@@ -489,7 +492,7 @@ pub fn create_page(env: &ICoreWebView2Environment, hwnd: HWND, id: u32, private:
             if let Ok(s) = unsafe { wv.Settings() } {
                 let _ = unsafe { s.SetAreHostObjectsAllowed(false) };
             }
-            let page = Page { id, ctrl, wv, sound: Rc::new(Sound { factor: Cell::new(1.), tone: Cell::new(0), frames: RefCell::default(), script: Script::default() }), prefs: Script::default(), dark: Dark::default() };
+            let page = Page { id, ctrl, wv, sound: Rc::new(Sound { factor: Cell::new(1.), tone: Cell::new(0), frames: RefCell::default(), script: Script::default() }), prefs: Script::default(), dark: Dark::default(), cursor: Default::default() };
             page.wire(&e, id, private, jar)?;
             page.apply();
             Ok(page)
@@ -1073,6 +1076,7 @@ impl Page {
         self.trim(o.trim);
         self.keep_script(&self.prefs, prefs(&o));
         self.darken();
+        self.point(&o.cursor);
         let set = || -> Result<()> {
             unsafe {
                 let s = self.wv.Settings()?;
@@ -1309,6 +1313,7 @@ impl Page {
     pub fn catch_up(&self) {
         self.run_everywhere(&HSTRING::from(self.sound.js()), || None);
         self.darken_again();
+        self.point_again();
     }
 
     /// Ask whether anything that plays here can go above 100%, then report `Input::Limited`.

@@ -14,6 +14,12 @@ pub(super) struct Scroll {
     pointer: Option<POINT>,
 }
 
+impl Scroll {
+    pub fn at(y: f64) -> Self {
+        Self { at: y, from: y, to: y, ..Self::default() }
+    }
+}
+
 /// Where a scroll that began `t` seconds ago is now: fast at first, then slowing down.
 fn eased(from: f64, to: f64, t: f64) -> f64 {
     if t >= EASE { to } else { to + (from - to) * (1. - t / EASE).powi(3) }
@@ -216,11 +222,6 @@ impl App {
         }
     }
 
-    /// Back to where the list was before it was filled again.
-    pub(super) fn scroll_back(&mut self, to: f64) {
-        self.scroll_to(to, false);
-    }
-
     pub(super) fn scroll_goal(&self) -> f64 {
         self.scroll.to
     }
@@ -238,6 +239,9 @@ impl App {
 
     /// Left and right.
     pub(super) fn side_row(&mut self, by: i32) {
+        if self.slide_by(by) {
+            return;
+        }
         let heads: Vec<bool> = self.rows.iter().map(|r| r.head).collect();
         self.go_row(step(&heads, self.selected_row(), by));
     }
@@ -316,7 +320,11 @@ impl App {
         let top = area.top + self.list_top();
         let (w, gap, cols) = (self.right_edge() - side, self.px(TILE.0), self.tiles_in_line() as i32);
         let (tile, half, full) = ((cols, self.px(TILE.1), gap), (if w < self.px(560) { 1 } else { 2 }, self.row_height(), 0), (1, self.row_height(), 0));
-        self.rects = place_rows(&self.rows.iter().map(|r| if r.tile { tile } else if r.half { half } else { full }).collect::<Vec<_>>(), w, gap);
+        let art = |a: Art| {
+            let (cols, h, under) = a.size(w * 96 / unsafe { GetDpiForWindow(self.hwnd) }.max(1) as i32);
+            (cols, self.tx(h), self.px(under))
+        };
+        self.rects = place_rows(&self.rows.iter().map(|r| if let Some(a) = r.art { art(a) } else if r.tile { tile } else if r.half { half } else { full }).collect::<Vec<_>>(), w, gap);
         // tiles under a heading begin where it does
         let from = self.rows.iter().position(|r| r.tile).filter(|i| self.at_home() && (*i == 0 || !self.rows[i - 1].head));
         if let Some(from) = from {

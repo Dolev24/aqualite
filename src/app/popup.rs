@@ -33,7 +33,14 @@ thread_local! {
     /// The button of it that the mouse is on, and the percentage it was drawn with.
     static HOT: Cell<Cell4> = const { Cell::new(Cell4::None) };
     static DRAWN: Cell<i32> = const { Cell::new(0) };
+    /// What the wheel turned over a menu and isn't a whole row yet.
+    static TURNED: Cell<i32> = const { Cell::new(0) };
+    /// While a row is only chosen to scroll to it, so it must not light up.
+    static PASSING: Cell<bool> = const { Cell::new(false) };
 }
+
+/// What Windows sends a menu to choose a row, which it then scrolls to. Not in its headers, and there is no other way to scroll one.
+const MN_SELECTITEM: u32 = 0x1E5;
 
 /// Show the menu that `App` made. It runs its own message loop, so `App` must not be borrowed.
 pub fn show_menu(hwnd: HWND) {
@@ -47,7 +54,8 @@ pub fn show_menu(hwnd: HWND) {
         let zoom = (0..GetMenuItemCount(Some(handle)) as u32).find(|i| rows_at(handle, *i).is_some_and(|r| r.shape == Shape::Zoom));
         ZOOM.set(zoom.map(|at| Zoom { hwnd, menu: handle, at }));
         HOT.set(Cell4::None);
-        let hook = zoom.and_then(|_| SetWindowsHookExW(WH_MSGFILTER, Some(filter), None, GetCurrentThreadId()).ok());
+        TURNED.set(0);
+        let hook = SetWindowsHookExW(WH_MSGFILTER, Some(filter), None, GetCurrentThreadId()).ok();
         // while a page has the focus the arrow keys would go there, not to the menu
         let mut owner = 0;
         GetWindowThreadProcessId(GetFocus(), Some(&mut owner));
@@ -194,10 +202,55 @@ pub fn menu_letter(letter: u32, menu: HMENU) -> LRESULT {
 
 /// Sees what the mouse and the keys do before the open menu does.
 extern "system" fn filter(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if code == MSGF_MENU as i32 && on_zoom(unsafe { &*(lp.0 as *const MSG) }) {
-        return LRESULT(1);
+    if code == MSGF_MENU as i32 {
+        let m = unsafe { &*(lp.0 as *const MSG) };
+        if on_wheel(m) || on_zoom(m) {
+            return LRESULT(1);
+        }
     }
     unsafe { CallNextHookEx(None, code, wp, lp) }
+}
+
+/// The wheel scrolls a menu that is higher than the screen. Windows itself only does that with its arrows and the keys.
+fn on_wheel(m: &MSG) -> bool {
+    if m.message != WM_MOUSEWHEEL {
+        return false;
+    }
+    let p = POINT { x: m.lParam.0 as i16 as i32, y: (m.lParam.0 >> 16) as i16 as i32 };
+    unsafe {
+        let popup = WindowFromPoint(p);
+        let menu = HMENU(SendMessageW(popup, MN_GETHMENU, None, None).0 as _);
+        let (count, mut all, mut top) = (GetMenuItemCount(Some(menu)), RECT::default(), POINT::default());
+        if count <= 0 || GetClientRect(popup, &mut all).is_err() || !ClientToScreen(popup, &mut top).as_bool() {
+            return false;
+        }
+        let row = |y| MenuItemFromPoint(None, menu, POINT { x: top.x + all.right / 2, y });
+        let first = row(top.y);
+        // at the very end there can be some room below the last one
+        let last = Some(row(top.y + all.bottom - 1)).filter(|i| *i >= 0).unwrap_or(count - 1);
+        if first < 0 || (first == 0 && last == count - 1) {
+            return false;
+        }
+        let mut lines = 3u32;
+        let _ = SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, Some(&mut lines as *mut _ as _), Default::default());
+        // "one screen at a time" is a huge number
+        let turned = TURNED.get() + (m.wParam.0 >> 16) as i16 as i32 * lines.min((last - first).max(1) as u32) as i32;
+        TURNED.set(turned % 120);
+        let rows = turned / 120;
+        if rows != 0 {
+            let mut to = if rows > 0 { first - rows } else { last - rows }.clamp(0, count - 1);
+            // Windows doesn't scroll to a line
+            if rows_at(menu, to as u32).is_some_and(|r| r.shape == Shape::Line) {
+                to -= rows.signum();
+            }
+            // then the one under the mouse, or none (-1) on the arrows
+            PASSING.set(true);
+            SendMessageW(popup, MN_SELECTITEM, Some(WPARAM(to as usize)), None);
+            PASSING.set(false);
+            SendMessageW(popup, MN_SELECTITEM, Some(WPARAM(MenuItemFromPoint(None, menu, p).max(-1) as u32 as usize)), None);
+        }
+    }
+    true
 }
 
 /// Whether this was for the zoom row, and the menu needn't know of it.
@@ -220,7 +273,10 @@ fn on_zoom(m: &MSG) -> bool {
             let mut r = RECT::default();
             let inside = unsafe {
                 let _ = ClientToScreen(m.hwnd, &mut p);
-                GetMenuItemRect(None, z.menu, z.at, &mut r).is_ok() && PtInRect(&r, p).as_bool()
+                // the rectangle is where the row was before the menu scrolled
+                let on = GetMenuItemRect(None, z.menu, z.at, &mut r).is_ok() && MenuItemFromPoint(None, z.menu, p) == z.at as i32;
+                (r.top, r.bottom) = (p.y, p.y + 1);
+                on
                     // a submenu can lie over it
                     && SendMessageW(WindowFromPoint(p), MN_GETHMENU, None, None).0 == z.menu.0 as isize
             };
@@ -320,7 +376,7 @@ impl App {
                 let y = (r.bottom - self.px(1)) / 2;
                 return draw::fill(dc, RECT { top: y, bottom: y + p(1).max(1), ..r }, th.control);
             }
-            if d.itemState.0 & ODS_SELECTED.0 != 0 {
+            if d.itemState.0 & ODS_SELECTED.0 != 0 && !PASSING.get() {
                 draw::fill(dc, r, th.hover);
             }
             let color = if row.off { th.off } else { th.text };
@@ -386,7 +442,7 @@ impl App {
         if popup.is_invalid() {
             return;
         }
-        let (edge, round, mut r) = (rgb(self.theme.control), DWMWCP_ROUNDSMALL, RECT::default());
+        let (edge, round, mut r) = (rgb(self.theme.control), draw::corners(DWMWCP_ROUNDSMALL), RECT::default());
         unsafe {
             let _ = DwmSetWindowAttribute(popup, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
             let _ = DwmSetWindowAttribute(popup, DWMWA_BORDER_COLOR, &edge as *const _ as _, 4);
@@ -420,7 +476,7 @@ impl App {
     }
 
     /// One of `menu_picture`, in the middle of `r`.
-    fn draw_picture(&self, dc: HDC, picture: HBITMAP, r: RECT) {
+    pub(super) fn draw_picture(&self, dc: HDC, picture: HBITMAP, r: RECT) {
         let mut b = BITMAP::default();
         unsafe {
             GetObjectW(picture.into(), size_of::<BITMAP>() as i32, Some(&mut b as *mut _ as *mut c_void));

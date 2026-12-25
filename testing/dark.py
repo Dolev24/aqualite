@@ -252,6 +252,15 @@ def pid_of(h):
     return d.value
 
 
+def wait(until, secs=10):
+    """Seconds until something is there, or None when it doesn't come."""
+    begin = time.time()
+    while time.time() - begin < secs:
+        if until():
+            return round(time.time() - begin, 2) or .01
+        time.sleep(.05)
+
+
 def extensions():
     """Their pop-ups keep their own colours."""
     settings(restore=0, https=0, bar=0, darken=1)
@@ -268,10 +277,14 @@ def extensions():
     c = colours('beside-popup', (600, 300))
     check('the page is dark', dark(c[0]), c)
     click(-55, 58)
-    time.sleep(1)
+    menu_open = wait(lambda: dialogs('#32768'))
+    time.sleep(.3)
     key(0x28)
     key(13)
-    time.sleep(3)
+    pages = lambda: [t for t in json.load(urllib.request.urlopen(f'http://127.0.0.1:{PORT}/json')) if t['url'].startswith('chrome-extension://') and t['type'] == 'page']
+    took = wait(pages, 15)
+    check('the pop-up of an extension opens', menu_open and took, f'menu after {menu_open}, pop-up after {took} seconds')
+    time.sleep(1.5)  # and stays
     seen = js('chrome-extension://', "getComputedStyle(document.body).backgroundColor+' '+[...document.documentElement.attributes].map(a=>a.name)+document.querySelectorAll('.darkreader').length+document.adoptedStyleSheets.length")
     check('the pop-up of an extension is not', seen == '"rgb(255, 255, 255) 00"', seen)
     shot(os.path.join(out, 'extension.png'))
