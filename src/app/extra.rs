@@ -7,7 +7,7 @@ use std::cell::Cell;
 /// How long after a look at a followed page the next one is.
 const EVERY: u64 = 3600;
 /// More than this would be a load for the websites and for this PC.
-const MOST: usize = 50;
+pub(super) const MOST: usize = 50;
 
 thread_local! {
     /// A look at the followed pages is under way.
@@ -50,6 +50,7 @@ impl App {
     // ---- following pages ----
 
     pub(super) fn follow_page(&mut self, url: String, title: String) {
+        self.store.again("follow.txt");
         let list = &mut self.store.followed;
         if list.iter().any(|e| e.url == url) {
             list.retain(|e| e.url != url);

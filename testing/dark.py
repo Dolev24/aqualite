@@ -46,9 +46,9 @@ def say(command):
     u.SendMessageW(edit, 0xB1, 0, -1)
     for c in '> ' + command:
         u.PostMessageW(edit, 0x102, ord(c), 0)
-    time.sleep(.6)
+    rest()
     key(13, edit)
-    time.sleep(1.5)
+    rest()
 
 
 def colours(name, *spots):
@@ -59,6 +59,21 @@ def colours(name, *spots):
     im, s = Image.open(os.path.join(out, name + '.png')), u.GetDpiForWindow(C.c_void_p(win())) / 96
     top = im.height - int(js('http', 'innerHeight*devicePixelRatio').split('.')[0])
     return [im.getpixel((int(x * s) + 8, int(y * s) + top - 8)) for x, y in spots]
+
+
+def shows(name, is_so, *spots):
+    """The same once they are as they should be, or as they are when that takes too long."""
+    end = time.time() + 10
+    while True:
+        c = colours(name, *spots)
+        if is_so(c) or time.time() > end:
+            return c
+
+
+def loaded(page):
+    """Until it is there, frames too, and has had the time to change once more."""
+    wait(lambda: js(page, 'document.readyState') == '"complete"', 20)
+    time.sleep(2)
 
 
 def settings(**kw):
@@ -94,76 +109,77 @@ def press(name, at=0):
     time.sleep(.8)
 
 
-def middle():
-    """A middle click on the moon."""
+def middle(says):
+    """A middle click on the moon, and what the window says then."""
     for msg in (0x207, 0x208):
         click(-132, 58, msg)
-    time.sleep(1.5)
-    return ' '.join(text(c) for c in children() if u.IsWindowVisible(C.c_void_p(c)))
+    seen = lambda: ' '.join(text(c) for c in children() if u.IsWindowVisible(C.c_void_p(c)))
+    wait(lambda: says in seen())
+    rest()
+    return seen()
 
 
 def looks():
     settings(restore=0, https=0, bar=0)
     p = start(A + 'top')
-    time.sleep(6)
+    loaded(A)
     c = colours('off', *SPOTS)
     check('nothing is darkened at first', all(map(white, c)), c)
     say('Turn dark mode on or off')
-    c = colours('all', *SPOTS)
+    c = shows('all', lambda c: all(map(dark, c)) and c[0] == (24, 26, 27), *SPOTS)
     check('page and frames of other sites, without loading again', all(map(dark, c)), c)
     check('in the colours of Dark Reader', c[0] == (24, 26, 27), c[0])
     go(B + 'mid')
-    time.sleep(3)
-    c = colours('next', (700, 40), (400, 250))
+    c = shows('next', lambda c: all(map(dark, c)), (700, 40), (400, 250))
     check('the next site and its frame', all(map(dark, c)), c)
     go(A + 'pictures')
-    time.sleep(2)
+    wait(lambda: js(A + 'pictures', "getComputedStyle(document.querySelector('#in rect')).fill") not in ('"rgb(17, 17, 17)"', ''))
+    loaded(A + 'pictures')
     c = colours('pictures', (100, 50), (400, 50), (700, 50))
     check('no picture is turned into its negative', c[0] == (255, 165, 0) and max(c[1]) < 40, c)
     check('drawings in the page get lighter', js(A, "getComputedStyle(document.querySelector('#in rect')).fill") != '"rgb(17, 17, 17)"')
     go(A + 'own')
-    time.sleep(3)
+    loaded(A + 'own')
     c = colours('own', (600, 300))
     check('a site that is dark by itself stays as it is', c[0] == (16, 32, 48), c)
     go(A + 'bare')
-    time.sleep(2)
+    shows('site-on', lambda c: dark(c[0]), (600, 300))
     say('Dark mode on this site, or not')
-    c = colours('site-off', (600, 300))
+    c = shows('site-off', lambda c: white(c[0]), (600, 300))
     check('this site left out', white(c[0]) and prefs()['disabledFor'] == [f'127.0.0.1:{SITE}'], c)
     for on, is_so in (('on', dark), ('off', white)):
-        said = middle()
-        c = colours('middle-' + on, (600, 300))
+        said = middle(f'Dark mode is {on} on 127.0.0.1')
+        c = shows('middle-' + on, lambda c: is_so(c[0]), (600, 300))
         check(f'a middle click on the moon: {on}', is_so(c[0]) and f'Dark mode is {on} on 127.0.0.1' in said, c)
     go(B + 'bare')
-    time.sleep(2)
-    c = colours('bare', (600, 300))
+    c = shows('bare', lambda c: dark(c[0]), (600, 300))
     check('other sites are still dark', dark(c[0]), c)
     menu_works()
     say('Turn dark mode on or off')
-    c = colours('all-off', (600, 300))
+    c = shows('all-off', lambda c: white(c[0]), (600, 300))
     check('all off again', white(c[0]), c)
     lists = prefs()['disabledFor']
-    check('a middle click then only offers to turn it on', 'Dark mode is off.' in middle() and prefs()['disabledFor'] == lists)
+    check('a middle click then only offers to turn it on', 'Dark mode is off.' in middle('Dark mode is off.') and prefs()['disabledFor'] == lists)
     say('Settings')
     shot(os.path.join(out, 'settings.png'))
     check('closes', stop(p) == 0)
     # what was chosen in 0.5.1
     settings(restore=0, https=0, bar=0, darken=1, brightness=4, warmth=3)
     p = start(A + 'top')
-    time.sleep(6)
-    c = colours('tone', *SPOTS)
+    c = shows('tone', lambda c: all(map(dark, c)) and c[0][0] < 24, *SPOTS)
     check('darker and warmer', all(map(dark, c)) and c[0][0] < 24 and c[0][0] > c[0][2] and prefs()['theme']['brightness'] == 60, c)
     stop(p)
     settings(restore=0, https=0, bar=0, grey=1)
     p = start(A + 'pictures')
-    time.sleep(6)
-    c = colours('grey', (600, 300), (100, 50))
+    loaded(A)
+    c = shows('grey', lambda c: max(c[1]) - min(c[1]) < 3, (600, 300), (100, 50))
     check('grey without dark', white(c[0]) and max(c[1]) - min(c[1]) < 3, c)
     stop(p)
 
 
 def menu_works():
     say('Dark mode menu')
+    wait(lambda: dialogs('Aqualite dark mode'))
     box = dialogs('Aqualite dark mode')
     check('the menu opens', len(box) == 1)
     if not box:
@@ -178,12 +194,11 @@ def menu_works():
     for x in range(r.right // 2, 8, -6):
         u.PostMessageW(bar, 0x200, 1, 10 << 16 | x)
         time.sleep(.016)
-    time.sleep(.5)
-    c = colours('drag', (600, 300))
+    c = shows('drag', lambda c: max(c[0]) < max(was[0]), (600, 300))
     check('the page follows a slider before it is let go', max(c[0]) < max(was[0]) and prefs()['theme']['brightness'] == 100, (was, c))
     u.PostMessageW(bar, 0x200, 1, 10 << 16 | r.right // 2)
     u.PostMessageW(bar, 0x202, 0, 10 << 16 | r.right // 2)
-    time.sleep(.5)
+    rest()
     # two clicks at the left, with a hand that isn't quite still
     at = lambda x: 10 << 16 | x
     for m, k, x in ((0x201, 1, 30), (0x202, 0, 30), (0x203, 1, 30), (0x200, 1, 33), (0x202, 0, 33)):
@@ -196,17 +211,15 @@ def menu_works():
     for how, down, up in (('mouse', (0x201, 1, at(10)), (0x202, 0, at(10))), ('space bar', (0x100, 0x20, 1), (0x101, 0x20, 0xC0000001))):
         was = colours('peek-before', (600, 300))
         u.PostMessageW(eye, *down)
-        time.sleep(.5)
-        c = colours('peek', (600, 300))
+        c = shows('peek', lambda c: white(c[0]), (600, 300))
         if how == 'mouse':
             pic('menu-peek')
         u.PostMessageW(eye, *up)
-        time.sleep(.5)
-        after = colours('peek-after', (600, 300))
+        after = shows('peek-after', lambda c: c == was, (600, 300))
         check('its own colours while the eye is held with the ' + how, dark(was[0]) and white(c[0]) and after == was, (was, c, after))
     press('Brightness: less')
     press('Light')
-    c = colours('light', (600, 300))
+    c = shows('light', lambda c: min(c[0]) > 150, (600, 300))
     check('light and a bit dimmer', prefs()['theme']['brightness'] == 95 and min(c[0]) > 150 and not white(c[0]), c)
     press('Dark')
     for engine in ('Filter', 'Filter+', 'Static', 'Dynamic'):
@@ -216,7 +229,7 @@ def menu_works():
         check('dark with ' + engine, dark(c[0]), c)
     pic('menu-more')
     press(f'localhost:{SITE}')
-    c = colours('menu-site', (600, 300))
+    c = shows('menu-site', lambda c: white(c[0]), (600, 300))
     check('the button of the site', white(c[0]), c)
     press(f'localhost:{SITE}')
     press('Site list')
@@ -230,7 +243,7 @@ def menu_works():
     press('Back')
     press('When it is on')
     press('Like Windows')
-    c = colours('system', (600, 300))
+    c = shows('system', lambda c: white(c[0]), (600, 300))
     check('light while Windows is light', white(c[0]), c)
     pic('menu-auto')
     press('Like Windows')
@@ -239,7 +252,7 @@ def menu_works():
     press('Brightness: more')
     before = used_by_menu()
     u.PostMessageW(box[0], 0x10, 0, 0)
-    time.sleep(.5)
+    wait(lambda: not dialogs('Aqualite dark mode'))
     check('the menu closes', not dialogs('Aqualite dark mode'), before)
 
 
@@ -273,8 +286,7 @@ def extensions():
     with open(os.path.join(out, 'extensions.txt'), 'w') as f:
         f.write(f'{ID}\t{folder}|Test\n')
     p = start(A + 'bare', more=f'--load-extension={folder}')  # the list alone doesn't put it into the engine
-    time.sleep(8)
-    c = colours('beside-popup', (600, 300))
+    c = shows('beside-popup', lambda c: dark(c[0]), (600, 300))
     check('the page is dark', dark(c[0]), c)
     click(-55, 58)
     menu_open = wait(lambda: dialogs('#32768'))
@@ -307,13 +319,14 @@ def sites():
 def sleeps():
     settings(restore=0, https=0, darken=1)
     p = start(A + 'top', sleep=3)
-    time.sleep(6)
+    loaded(A)
     say('New tab')
     end = time.time() + 75
     pages = lambda: [t['url'] for t in json.load(urllib.request.urlopen(f'http://127.0.0.1:{PORT}/json')) if t['url'] == A + 'top']
     try:
         while time.time() < end and pages():
-            time.sleep(2)
+            time.sleep(1)
+            u.PostMessageW(win(), 0x113, 1, 0)  # the check for idle tabs, which by itself comes every 20 seconds
         gone = not pages()
     except OSError:
         gone = True  # the whole engine was closed

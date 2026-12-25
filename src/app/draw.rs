@@ -299,7 +299,7 @@ impl App {
         }
         unsafe {
             let dc = CreateCompatibleDC(Some(screen));
-            let bmp = CreateCompatibleBitmap(screen, all.right, h);
+            let bmp = canvas(screen, all.right, h);
             let old = SelectObject(dc, bmp.into());
             self.draw(dc, all, tab);
             let _ = BitBlt(screen, 0, 0, all.right, h, Some(dc), 0, 0, SRCCOPY);
@@ -467,7 +467,7 @@ impl App {
             Part::Reader => icon(icons::READER, true, th.dim),
             Part::Copy => icon(icons::COPY, true, th.dim),
             Part::Dark => icon(icons::MOON, true, if self.is_dark(&tab.url) { th.accent_text } else { th.text }),
-            Part::Translate => icon(icons::TRANSLATE, true, th.dim),
+            Part::Translate => icon(icons::TRANSLATE, true, if tab.live.as_ref().is_some_and(|l| l.wanted()) { th.accent_text } else { th.dim }),
             Part::Zoom => {
                 back();
                 self.label(dc, &format!("{:.0}%", tab.zoom * 100.), self.tab, th.dim, r, DT_CENTER);

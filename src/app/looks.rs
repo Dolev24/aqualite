@@ -199,10 +199,7 @@ impl App {
 
     /// Change the saved themes. With `said`, that can be undone.
     pub(super) fn change_looks(&mut self, change: impl FnOnce(&mut Vec<Entry>), said: Option<String>) {
-        let old = self.store.read(FILE); // another window may have added some
-        let mut list = old.clone();
-        change(&mut list);
-        self.store.save(FILE, &list);
+        let Some((old, _)) = self.store.change(FILE, change) else { return }; // another window may have added some
         self.refill();
         if let Some(said) = said {
             self.undo = Some(Undo::Looks(old));
@@ -244,25 +241,30 @@ impl App {
         self.row_at(p).is_some_and(|i| self.rows[i].art == Some(Art::Opacity) && p.x >= self.opacity_track(self.row_rect(i)).0 - self.px(12))
     }
 
+    /// Only this window follows the mouse; `slid` saves it and tells the others.
     pub(super) fn slide(&mut self, x: i32) {
         if let Some(i) = self.rows.iter().position(|r| r.art == Some(Art::Opacity)) {
             let (from, to) = self.opacity_track(self.row_rect(i));
-            self.set_opacity(i, nearest(x, from, to));
+            self.store.settings.set(Setting::Opacity, nearest(x, from, to));
+            self.rows[i].right = self.store.settings.name(Setting::Opacity);
+            self.shine();
+            self.select_row(i);
         }
+    }
+
+    pub(super) fn slid(&mut self) {
+        self.change_setting(Setting::Opacity, self.setting(Setting::Opacity));
     }
 
     /// Left and Right on the slider. False when another row is chosen.
     pub(super) fn slide_by(&mut self, by: i32) -> bool {
         let Some(i) = self.selected_row().filter(|i| self.rows[*i].art == Some(Art::Opacity)) else { return false };
-        self.set_opacity(i, (self.setting(Setting::Opacity) as i32 - by).clamp(0, OPACITIES.len() as i32 - 1) as usize);
-        true
-    }
-
-    fn set_opacity(&mut self, i: usize, v: usize) {
+        let v = (self.setting(Setting::Opacity) as i32 - by).clamp(0, OPACITIES.len() as i32 - 1) as usize;
         if v != self.setting(Setting::Opacity) {
             self.change_setting(Setting::Opacity, v);
         }
         self.select_row(i);
+        true
     }
 
     fn look_of(&self, theme: usize) -> Theme {

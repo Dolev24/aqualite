@@ -132,7 +132,10 @@ impl App {
 
     fn keep_lent(&self) {
         if !self.store.private {
-            LENT.with_borrow(|l| self.store.save("lent.txt", l));
+            LENT.with_borrow_mut(|l| {
+                self.store.late("lent.txt", l);
+                self.store.save("lent.txt", l);
+            });
         }
     }
 

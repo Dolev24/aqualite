@@ -46,7 +46,7 @@ impl App {
             id, kind, view: View::None, url, title: String::new(), name: String::new(), icon: HICON::default(), loading: false, can_back: false, can_forward: false,
             last_used: Instant::now(), suspended: false, unsaved: false, typed: Typed::Nothing, closing: false, opener: 0, trail: vec![], scroll: 0,
             visited: String::new(), waiting: false, player: false, volume: 0.5, sound: Volume::default(), site_muted: false, jar: 0, pinned: false, group,
-            zoom: 1., speed: 1., insecure: None, picking: false, offers: (false, false), ahead: None,
+            zoom: 1., speed: 1., insecure: None, picking: false, offers: (false, false), live: None, ahead: None,
         });
         id
     }
@@ -143,6 +143,9 @@ impl App {
         }
         self.show_address();
         self.window_title();
+        if self.tabs[i].kind == Kind::Downloads {
+            self.look_for_files();
+        }
         self.fill_list();
         self.layout();
         if self.tabs[i].kind == Kind::Home { self.act(Action::FocusAddress) } else { self.focus_page() }
@@ -189,9 +192,9 @@ impl App {
         ask(Ask::Confirm { main: "Leave this page?".into(), more: "What you typed there will be lost.".into(), yes: "Close tab", no: "Stay", then: Ev::CloseAnyway(id), other: None });
     }
 
-    pub(super) fn remove_tab(&mut self, i: usize) {
+    /// Take a tab out of the list. What it left in `closed` isn't saved yet, nor is the window laid out.
+    fn take_out(&mut self, i: usize) -> Tab {
         self.empty_jar(self.tabs[i].id);
-        let mut last = if self.tabs.len() == 1 { self.session(!self.name.is_empty()) } else { vec![] };
         let mut t = self.tabs.remove(i);
         if let Some(popup) = t.drop_page().filter(|p| self.is_live(p.opener)) {
             popup.finish(None);
@@ -203,7 +206,6 @@ impl App {
         self.picked.retain(|id| *id != t.id);
         if t.is_site() && !self.bare && !self.brief(t.jar) {
             self.closed.push(Entry { time: now(), place: boxes::with_jar(t.jar, i.to_string()), ..Entry::new(&t.url, t.label()) });
-            self.save_closed();
         }
         if t.is_site() {
             self.forget_left(&t.url, t.jar);
@@ -213,6 +215,16 @@ impl App {
             // on to the next one, so that Delete can be pressed again
             self.focus = self.tabs.get(i).or(self.tabs.last()).map(|t| Part::Tab(t.id as usize));
             self.tell_focus();
+        }
+        t
+    }
+
+    pub(super) fn remove_tab(&mut self, i: usize) {
+        let mut last = if self.tabs.len() == 1 { self.session(!self.name.is_empty()) } else { vec![] };
+        let before = self.closed.len();
+        let t = self.take_out(i);
+        if self.closed.len() > before {
+            self.save_closed();
         }
         if self.tabs.is_empty() {
             if !self.on(Setting::KeepWindow) || self.bare {
@@ -243,6 +255,7 @@ impl App {
     }
 
     pub(super) fn save_closed(&mut self) {
+        self.store.late("closed.txt", &mut self.closed);
         self.closed.drain(..self.closed.len().saturating_sub(CLOSED_MAX));
         if !self.store.private {
             self.store.save("closed.txt", &self.closed);
@@ -259,10 +272,13 @@ impl App {
         let sites = self.tabs.iter().filter(|t| ids.contains(&t.id) && t.is_site() && !self.brief(t.jar)).count();
         for id in &ids {
             if let Some(i) = self.place(*id) {
-                self.remove_tab(i);
+                self.take_out(i);
+                self.active -= (i < self.active) as usize;
             }
         }
+        self.layout();
         if sites > 0 {
+            self.save_closed();
             self.undo = Some(Undo::Tabs(sites.min(CLOSED_MAX)));
             self.say_with(format!("Closed {}.", many(ids.len(), "tab")), "Undo", Ev::Undo);
         }
@@ -488,10 +504,13 @@ impl App {
                 if all.is_empty() {
                     return self.say("There is no website in this group.".into());
                 }
-                self.store.change_bookmarks(|list| {
+                let kept = self.store.change_bookmarks(|list| {
                     list.retain(|b| b.place != name);
                     list.extend(all);
                 });
+                if kept.is_none() {
+                    return;
+                }
                 self.marks_changed();
                 self.close_many(members);
                 self.say_with(format!("{name} is kept as a folder of bookmarks."), "Open again", Ev::OpenGroup(name));
@@ -669,11 +688,15 @@ impl App {
     }
 
     /// Start the page for `id`, and the engine first if it isn't running.
-    fn launch(&mut self, id: u32) {
+    pub(super) fn launch(&mut self, id: u32) {
         let res = match web::engine() {
             Some(env) => web::create_page(&env, self.parent(id), id, self.store.private, self.jar_of(id)),
             None => {
-                boxes::tidy(&self.dir, &self.store.jars, self.store.private, self.on(Setting::ExitClear));
+                self.store.again("containers.txt");
+                // or it would delete the cookies of all of them
+                if !self.store.unread("containers.txt") {
+                    boxes::tidy(&self.dir, &self.store.jars, self.store.private, self.on(Setting::ExitClear));
+                }
                 self.add_passwords();
                 let text = |k: &str| self.store.text(k).to_string();
                 let mut how = web::Engine { gpu: self.on(Setting::Gpu), extensions: self.on(Setting::RunExt), proxy: text("proxy"), language: text("language") };
@@ -698,7 +721,7 @@ impl App {
     }
 
     fn jar_of(&self, id: u32) -> u8 {
-        if is_panel(id) { self.panel_jar } else { self.tabs.iter().find(|t| t.id == id).map_or(0, |t| t.jar) }
+        if id == self.engine.id { 0 } else if is_panel(id) { self.panel_jar } else { self.tabs.iter().find(|t| t.id == id).map_or(0, |t| t.jar) }
     }
 
     fn parent(&self, id: u32) -> HWND {
@@ -709,6 +732,9 @@ impl App {
         let mut waiting: Vec<u32> = self.tabs.iter().filter(|t| matches!(t.view, View::Starting(_))).map(|t| t.id).collect();
         if matches!(self.panel, View::Starting(_)) {
             waiting.push(self.panel_id);
+        }
+        if matches!(self.engine.view, View::Starting(_)) {
+            waiting.push(self.engine.id);
         }
         match res {
             Ok(env) => {
@@ -726,7 +752,9 @@ impl App {
 
     fn engine_error(&mut self, id: u32, e: &Error) {
         self.engine_fault = format!("WebView2: {} ({:08x})", e.message(), e.code().0);
-        if is_panel(id) {
+        if id == self.engine.id {
+            self.engine_failed();
+        } else if is_panel(id) {
             self.panel = View::None;
             self.jobs.clear();
             tell("The page engine didn't start. Close other programs and try again.".into());
@@ -746,6 +774,10 @@ impl App {
             Err(_) if web::engine().is_none() => return,
             Err(e) => return self.engine_error(id, &e),
         };
+        if id == self.engine.id {
+            self.engine.view = View::Live(page);
+            return self.engine_next();
+        }
         if is_panel(id) {
             if id != self.panel_id {
                 return page.close(); // its window is gone
@@ -774,6 +806,7 @@ impl App {
             // its opener is gone. Only a website may be opened for another page
             View::Starting(Some(popup)) if popup.url.starts_with("https://") || popup.url.starts_with("http://") => page.open(&popup.url),
             View::Starting(Some(_)) => {}
+            _ if url.is_empty() && self.is_ahead(id) => {}
             _ => page.open(&url),
         }
         self.layout();

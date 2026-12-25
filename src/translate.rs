@@ -1,4 +1,4 @@
-//! Translating the words that are selected, on this PC, with Firefox's open source translator (Bergamot).
+//! Translating the words that are selected, or whole pages, on this PC, with Firefox's open source translator (Bergamot).
 //! Its engine and one small model for each language come from Mozilla the first time they are needed. The words go nowhere.
 use crate::update::{curl, fetch};
 use std::{fs, path::Path, sync::Mutex};
@@ -47,10 +47,9 @@ pub fn missing(dir: &Path, from: &str, to: &str) -> bool {
 }
 
 /// What the hidden page needs to know.
-pub fn work(dir: &Path, key: &str, text: &str, from: &str, to: &str) -> String {
+pub fn work(dir: &Path, key: &str, texts: serde_json::Value, from: &str, to: &str) -> String {
     let models: Vec<_> = steps(from, to).into_iter().map(|s| serde_json::json!({ "files": PARTS.iter().filter(|p| dir.join(&s).join(p).exists()).collect::<Vec<_>>(), "dir": s })).collect();
-    // shortcut: 5000 letters, more when somebody wants to read whole articles this way
-    serde_json::json!({ "key": key, "text": text.chars().take(5000).collect::<String>(), "models": models }).to_string()
+    serde_json::json!({ "key": key, "texts": texts, "models": models }).to_string()
 }
 
 /// Put our own two files beside the downloaded ones.
@@ -185,6 +184,34 @@ pub fn change(what: &serde_json::Value) -> String {
     format!("(o=>{{const p=window[Symbol.for('aqualite.translation')];if(p?.n===o.n)p.set(o)}})({what})")
 }
 
+/// Has a page show itself in another language; or go on, when it does so already.
+pub fn live(n: u32, from: &str, to: &str) -> String {
+    let rtl = ["ar", "fa", "he", "ug", "ur"].contains(&to);
+    include_str!("translate/live.js").replace("WHAT", &serde_json::json!({ "n": n, "from": from, "to": to, "rtl": rtl }).to_string())
+}
+
+/// Some text of a page, to tell its language by.
+pub fn sample(n: u32) -> String {
+    include_str!("translate/sample.js").replace("WHICH", &n.to_string())
+}
+
+pub const BACK: &str = "window[Symbol.for('aqualite.page')]?.off()";
+
+pub fn again(n: u32) -> String {
+    format!("window[Symbol.for('aqualite.page')]?.again({n})")
+}
+
+pub fn answer(seq: u32, texts: &serde_json::Value) -> String {
+    format!("window[Symbol.for('aqualite.page')]?.answer({seq},{texts})")
+}
+
+/// "German" for "de".
+pub fn name(lang: &str) -> String {
+    let mut buf = [0u16; 85];
+    let n = unsafe { GetLocaleInfoEx(&windows::core::HSTRING::from(lang), if lang.contains('-') { LOCALE_SENGLISHDISPLAYNAME } else { LOCALE_SENGLISHLANGUAGENAME }, Some(&mut buf)) };
+    if n > 1 { String::from_utf16_lossy(&buf[..n as usize - 1]) } else { lang.into() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +226,7 @@ mod tests {
         assert_eq!(target("de", "", "de-DE"), Some("en"));
         assert_eq!((steps("es", "en"), steps("en", "he")), (vec!["es_en".to_string()], vec!["en_he".to_string()]));
         assert_eq!(steps("es", "he"), ["es_en", "en_he"]);
+        assert_eq!(["de", "he", "zh-Hans"].map(name), ["German", "Hebrew", "Chinese (Simplified)"]);
     }
 
     #[test]

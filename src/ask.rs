@@ -55,6 +55,11 @@ pub fn tell(text: String) {
     ask(Ask::Tell(main.into(), more.into()));
 }
 
+#[cfg(test)]
+pub fn waiting() -> usize {
+    WAITING.with_borrow(VecDeque::len)
+}
+
 /// Show the next one. Call with no `App` borrowed.
 pub fn run() {
     let Some((hwnd, next)) = WAITING.with_borrow_mut(VecDeque::pop_front) else { return };

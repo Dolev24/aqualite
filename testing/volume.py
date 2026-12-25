@@ -127,9 +127,9 @@ def command(words):
     time.sleep(.2)
     for c in '> ' + words:
         u.PostMessageW(edit, 0x102, ord(c), 0)
-    time.sleep(.5)
+    rest()
     key(ENTER, edit)
-    time.sleep(1)
+    rest()
 
 
 def settings(more=''):
@@ -148,7 +148,9 @@ def several(theme):
     for name in ('two', 'heb'):
         launch(here + name)
         title('שלום' if name == 'heb' else name)
-    time.sleep(1)
+    for name in ('one', 'two', 'heb'):
+        until(lambda: js(here + name, 'document.readyState') == '"complete"', name + ' does not load')
+    rest()
     speaker()
     assert rows() == ['Volume 100%', 'All tabs, hidden'], rows()
     shot(os.path.join(out, f'closed{theme}.png'))
@@ -244,7 +246,7 @@ def many():
     settings('restore\t1\n')
     open(os.path.join(D, 'tabs.txt'), 'w', encoding='utf8').write(''.join(f'{here}t{i}\tTab {i}\n' for i in range(45)))
     p = start()
-    time.sleep(3)
+    rest()
     speaker()
     on(1, 100)
     until(lambda: len(rows()) == 46, lambda: f'{len(rows())} rows')
@@ -273,6 +275,5 @@ def many():
 
 for theme in (1, 7):  # dark, light
     several(theme)
-    time.sleep(1)
 many()
 print('ok, pictures in', out)

@@ -349,6 +349,9 @@ impl App {
 
     /// What a tool said. It may come from the page itself, so it is only ever shown.
     pub(super) fn tool_answer(&mut self, id: u32, tool: Tool, v: serde_json::Value) {
+        if tool == Tool::Sample {
+            return self.live_sample(id, &v);
+        }
         if !self.is_active(id) {
             return;
         }

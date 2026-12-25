@@ -41,10 +41,10 @@ impl App {
         if self.store.private {
             return;
         }
-        let mut list = self.store.read(FILE);
-        list.retain(|e| e.url != url);
-        list.extend(title.map(|t| Entry::new(url, t)));
-        self.store.save(FILE, &list);
+        self.store.change(FILE, |list| {
+            list.retain(|e| e.url != url);
+            list.extend(title.map(|t| Entry::new(url, t)));
+        });
     }
 
     /// The title of a site app changed.

@@ -1,7 +1,7 @@
 //! Twitch tabs that wait for a streamer: noticing that a channel went live, and a light page to
 //! play its sound in until the user opens the tab.
 use crate::store::host;
-use std::{os::windows::process::CommandExt, path::PathBuf, process::Command, sync::Mutex};
+use std::sync::Mutex;
 
 /// Filled by the checking thread: channel, and whether it is live.
 pub static RESULTS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
@@ -31,11 +31,10 @@ pub fn player(channel: &str, volume: f64) -> String {
 /// every live channel and answers with a redirect when there is none. Slow, so not for the
 /// window's own thread. `None` when Twitch can't be reached or answers something else.
 pub fn is_live(channel: &str) -> Option<bool> {
-    let curl = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32\\curl.exe");
     // AQUALITE_PREVIEWS is only for testing
     let base = std::env::var("AQUALITE_PREVIEWS").unwrap_or_else(|_| "https://static-cdn.jtvnw.net/previews-ttv".into());
     let url = format!("{base}/live_user_{channel}-80x45.jpg");
-    let out = Command::new(curl).args(["-qs", "-m", "20", "-o", "NUL", "-w", "%{http_code}", &url]).creation_flags(0x0800_0000).output().ok()?;
+    let out = crate::system::curl().args(["-s", "-m", "20", "-o", "NUL", "-w", "%{http_code}", &url]).output().ok()?;
     match out.stdout.as_slice() {
         b"200" => Some(true),
         b"302" => Some(false),

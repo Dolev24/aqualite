@@ -1,5 +1,5 @@
 //! Ad and tracker blocking, using Brave's filter engine with EasyList, EasyPrivacy and uBlock's lists.
-use crate::store::host;
+use crate::store::{host, read_file, save_file, unread};
 use adblock::{Engine, cosmetic_filter_cache::ProceduralOrActionFilter, request::Request, resources::Resource};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use serde_json::Value;
@@ -13,6 +13,9 @@ use windows::{
     },
     core::{HSTRING, IUnknown, Interface},
 };
+
+const ALLOWED: &str = "allowed-sites.txt";
+const HIDDEN: &str = "hidden-parts.txt";
 
 mod lists;
 pub use lists::{OWN_LISTS, update};
@@ -202,13 +205,26 @@ fn valid(selector: &str) -> bool {
 impl Shield {
     pub fn init(&mut self, dir: &Path, o: Options) {
         self.dir = dir.into();
+        self.read_choices();
         let read = |f| fs::read_to_string(dir.join(f)).unwrap_or_default();
-        self.allowed = read("allowed-sites.txt").lines().map(Into::into).collect();
-        self.hidden = read("hidden-parts.txt").lines().filter_map(|l| l.split_once('\t')).filter(|(_, s)| valid(s)).map(|(h, s)| (h.into(), s.into())).collect();
         self.before = read("blocked-total.txt").trim().parse().unwrap_or(0);
         self.days = read("blocked-days.txt").lines().filter_map(|l| l.split_once(' ')).filter_map(|(d, n)| Some((d.parse().ok()?, n.parse().ok()?))).collect();
         self.o = o;
         self.load();
+    }
+
+    /// What the user chose for single sites. Also when something else wrote these files.
+    pub fn read_choices(&mut self) {
+        self.allowed = read_file(&self.dir.join(ALLOWED)).unwrap_or_default().lines().map(Into::into).collect();
+        self.hidden = read_file(&self.dir.join(HIDDEN)).unwrap_or_default().lines().filter_map(|l| l.split_once('\t')).filter(|(_, s)| valid(s)).map(|(h, s)| (h.into(), s.into())).collect();
+        self.undo.clear(); // it would put back a list from before
+    }
+
+    /// Before a change: if they couldn't be read the last time, try it now.
+    fn choices_again(&mut self) {
+        if !self.o.private && [ALLOWED, HIDDEN].iter().any(|f| unread(&self.dir.join(f))) {
+            self.read_choices();
+        }
     }
 
     /// Take over changed options at once. Other lists take effect once they are made, see `stale`.
@@ -352,13 +368,14 @@ impl Shield {
     }
 
     pub fn toggle(&mut self, url: &str) {
+        self.choices_again();
         let h = host(url).to_string();
         if !h.is_empty() && !self.allowed.remove(&h) {
             self.allowed.insert(h);
         }
         if !self.o.private {
             let text: String = self.allowed.iter().map(|h| format!("{h}\n")).collect();
-            let _ = fs::write(self.dir.join("allowed-sites.txt"), text);
+            save_file(&self.dir.join(ALLOWED), &text);
         }
     }
 
@@ -368,6 +385,7 @@ impl Shield {
         if new.0.is_empty() || new.0.contains(char::is_whitespace) || !valid(&new.1) {
             return false;
         }
+        self.choices_again();
         if !self.hidden.contains(&new) {
             let mut all = self.hidden.clone();
             all.push(new);
@@ -378,6 +396,7 @@ impl Shield {
 
     /// Show everything the user hid on this site again.
     pub fn unhide(&mut self, site: &str) {
+        self.choices_again();
         let site = site_of(site);
         let left: Vec<_> = self.hidden.iter().filter(|(h, _)| *h != site).cloned().collect();
         if left.len() < self.hidden.len() {
@@ -407,7 +426,7 @@ impl Shield {
         self.undo.push(std::mem::replace(&mut self.hidden, all));
         if !self.o.private {
             let text: String = self.hidden.iter().map(|(h, s)| format!("{h}\t{s}\n")).collect();
-            let _ = fs::write(self.dir.join("hidden-parts.txt"), text);
+            save_file(&self.dir.join(HIDDEN), &text);
         }
     }
 
@@ -642,6 +661,41 @@ mod tests {
     fn visit(s: &mut Shield, url: &str) {
         s.page_starting(1, url);
         s.page_shown(1, url.into());
+    }
+
+    #[test]
+    fn restored_choices_stay() {
+        let d = std::env::temp_dir().join(format!("aqualite-shield-restored-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let mut s = Shield::default();
+        s.init(&d, Options { on: false, ..Default::default() });
+        fs::write(d.join(ALLOWED), "old.com\n").unwrap();
+        fs::write(d.join(HIDDEN), "old.com\t.ad\n").unwrap();
+        s.read_choices();
+        assert_eq!((s.allowed(), s.hidden("old.com")), (vec!["old.com".to_string()], vec![".ad".to_string()]));
+        s.toggle("https://new.com/");
+        s.hide("https://new.com/", ".x");
+        assert_eq!([ALLOWED, HIDDEN].map(|f| fs::read_to_string(d.join(f)).unwrap()), ["new.com\nold.com\n", "old.com\t.ad\nnew.com\t.x\n"]);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read() {
+        let d = std::env::temp_dir().join(format!("aqualite-shield-held-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let files = [(d.join(ALLOWED), "old.com\n"), (d.join(HIDDEN), "old.com\t.ad\n")];
+        files.iter().for_each(|(f, text)| fs::write(f, text).unwrap());
+        let hold: Vec<_> = files.iter().map(|f| crate::store::held(&f.0)).collect();
+        let mut s = Shield::default();
+        s.init(&d, Options { on: false, ..Default::default() });
+        s.toggle("https://new.com/");
+        s.hide("https://new.com/", ".x");
+        drop(hold);
+        files.iter().for_each(|(f, text)| assert_eq!(fs::read_to_string(f).unwrap(), *text));
+        s.toggle("https://new.com/");
+        s.hide("https://new.com/", ".x");
+        assert_eq!(files.each_ref().map(|f| fs::read_to_string(&f.0).unwrap()), ["new.com\nold.com\n", "old.com\t.ad\nnew.com\t.x\n"]);
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

@@ -561,9 +561,9 @@ impl App {
             return vec![Row::new("Extensions are off in private windows", "Change them in a normal window", Act::None)];
         }
         group(&mut out, "Installed", self.store.extensions.iter().map(|e| {
-            let wants = ext::inspect(&e.dir).map_or_else(|e| e, |o| o.wants.trim().replace("- ", "").replace('\n', ". "));
-            let act = if e.on && ext::page(&e.dir).is_some() { Act::Extension(e.id.clone()) } else { Act::None };
-            let version = ext::version(&e.dir).unwrap_or_default();
+            let (offer, page, version) = ext::about(&e.dir);
+            let wants = offer.map_or_else(|e| e, |o| o.wants.trim().replace("- ", "").replace('\n', ". "));
+            let act = if e.on && page { Act::Extension(e.id.clone()) } else { Act::None };
             Row { on: Some(e.on), gone: Some(Gone::Extension(e.id.clone())), ..Row::new(format!("{} {version}", e.name), wants, act) }
         }).collect());
         out.push(Row::head("Get more"));
@@ -924,7 +924,7 @@ impl App {
                 sites::with(|s| s.set(&h, sites::AWAKE, false));
                 self.refill();
             }
-            Some(Gone::Engine(key)) => self.change_engines(|list| list.retain(|e| e.place != key)),
+            Some(Gone::Engine(key)) => drop(self.change_engines(|list| list.retain(|e| e.place != key))),
             Some(Gone::Down(n)) => self.download_do(n, DownDo::Remove),
             Some(Gone::Look(name)) => {
                 let said = format!("Removed {}.", menus::clip(&name));
@@ -945,7 +945,8 @@ impl App {
         if self.store.private {
             return self.say("Change your history in a normal window.".into());
         }
-        self.undo = Some(Undo::History(self.store.change_history(|list| list.retain(|e| !which(e)))));
+        let Some(old) = self.store.change_history(|list| list.retain(|e| !which(e))) else { return };
+        self.undo = Some(Undo::History(old));
         self.refill();
         self.say_with(said.into(), "Undo", Ev::Undo);
     }

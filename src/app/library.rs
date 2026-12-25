@@ -7,10 +7,62 @@ use webview2_com::{BytesReceivedChangedEventHandler, StateChangedEventHandler, M
 /// How far back to clear, in seconds; 0 is everything.
 pub(super) const CLEAR_TIMES: [(&str, u64); 4] = [("The last hour", 3600), ("The last day", 86_400), ("The last 7 days", 7 * 86_400), ("The beginning", 0)];
 const DOWNS_MAX: usize = 200;
+const DOWNS: &str = "downloads.txt";
 /// Files that can do anything once opened: they are shown in their folder, where Windows does its own check.
 const RISKY: [&str; 20] = ["exe", "msi", "bat", "cmd", "com", "ps1", "js", "jse", "vbs", "vbe", "wsf", "scr", "lnk", "reg", "hta", "msix", "appx", "jar", "iso", "url"];
-/// In a backup, besides bookmarks, notes and settings: choices for single sites, one on each line.
-const SITE_FILES: [&str; 4] = ["sites.txt", "allowed-sites.txt", "hidden-parts.txt", "my-filters.txt"];
+/// What is in a backup. One from an older version has less.
+const BACKUP: [&str; 16] = ["bookmarks.txt", "notes.txt", "settings.txt", "themes.txt", "dark.json", "keys.txt", "engines.txt", "tags.txt", "apps.txt", "follow.txt", "containers.txt",
+    "sites.txt", "allowed-sites.txt", "hidden-parts.txt", "my-filters.txt", shield::OWN_LISTS];
+/// Of those, the ones where every line stands on its own.
+const LINES: [&str; 4] = ["allowed-sites.txt", "hidden-parts.txt", "my-filters.txt", shield::OWN_LISTS];
+
+/// Add the lists of a backup to what there is. Where both have a choice, the user's own stays.
+/// `had` tells whether a separate login with this number was there before. Hands back those that no number was left for.
+fn add_backup(store: &mut Store, from: &Path, had: impl Fn(usize) -> bool) -> Vec<String> {
+    let rows = |f: &str| store::parse(&store::read_file(&from.join(f)).unwrap_or_default());
+    // a shortcut of one's own is never taken away for one from the backup
+    store.change("keys.txt", |list| rows("keys.txt").into_iter().for_each(|e| if !list.iter().any(|x| x.url == e.url || !e.title.is_empty() && x.title == e.title) { list.push(e) }));
+    store.change("engines.txt", |list| rows("engines.txt").into_iter().for_each(|e| if !list.iter().any(|x| x.url == e.url || x.place.eq_ignore_ascii_case(&e.place)) { list.push(e) }));
+    for f in ["tags.txt", "apps.txt"] {
+        store.change(f, |list| rows(f).into_iter().for_each(|e| if !list.iter().any(|x| x.url == e.url) { list.push(e) }));
+    }
+    // looked at anew: what changed since the backup is no news
+    store.change("follow.txt", |list| rows("follow.txt").into_iter().for_each(|e| if list.len() < extra::MOST && !list.iter().any(|x| x.url == e.url) { list.push(Entry::new(e.url, e.title)) }));
+
+    // the number of a separate login in the backup, and here
+    let (mut same, mut no_room) = (vec![], vec![]);
+    store.change("containers.txt", |list| for e in rows("containers.txt") {
+        let Some(was) = e.url.parse().ok().filter(|n| (1..=boxes::MOST).contains(n)) else { continue };
+        let known = list.iter().find(|x| x.title.to_lowercase() == e.title.to_lowercase()).and_then(|x| x.url.parse().ok());
+        let free = |n: &usize| !list.iter().any(|x| x.url == n.to_string()) && !had(*n);
+        match known.or_else(|| std::iter::once(was).chain(1..=boxes::MOST).find(free)) {
+            Some(n) => {
+                if known.is_none() {
+                    list.push(Entry::new(n.to_string(), &e.title));
+                }
+                same.push((boxes::WORDS[was], boxes::WORDS[n]));
+            }
+            None => no_room.push(e.title),
+        }
+    });
+    sites::with(|s| s.add(from, |word| match boxes::WORDS[1..].contains(&word) {
+        true => same.iter().find(|w| w.0 == word).map(|w| w.1),
+        false => Some(word),
+    }, |word| boxes::WORDS[1..].contains(&word)));
+    ["engines.txt", "tags.txt", "follow.txt", "containers.txt"].into_iter().for_each(|f| store.reload(f));
+
+    for f in LINES {
+        let (Some(mine), Some(more)) = (store::read_file(&store.path(f)), store::read_file(&from.join(f))) else {
+            store::not_saved(&store.path(f));
+            continue;
+        };
+        let new: Vec<&str> = more.lines().filter(|l| !mine.lines().any(|m| m == *l) && (f != shield::OWN_LISTS || l.starts_with("https://"))).collect();
+        if !new.is_empty() {
+            store::save_file(&store.path(f), &format!("{}{}{}\n", mine.trim_end(), if mine.trim().is_empty() { "" } else { "\n" }, new.join("\n")));
+        }
+    }
+    no_room
+}
 
 /// The last thing that can be taken back.
 pub(super) enum Undo {
@@ -47,6 +99,8 @@ pub(super) struct Down {
     /// For the time that is left: when it (re)started, and how much there was then.
     since: (Instant, i64),
     shown: Instant,
+    /// Its file is no longer there, as far as `look_for_files` saw.
+    lost: bool,
 }
 
 /// How a download ends that was running when the program ended.
@@ -64,13 +118,13 @@ impl Down {
             return vec![];
         }
         let now = Instant::now();
-        store.read("downloads.txt").into_iter().zip(1..).map(|(e, id)| {
+        store.read(DOWNS).into_iter().zip(1..).map(|(e, id)| {
             let (size, state) = match e.place.split_once(' ') {
                 Some((n, why)) => (n, State::Failed(why.into())),
                 None => (e.place.as_str(), State::Done),
             };
             let size = size.parse().unwrap_or(0);
-            Down { id, tab: 0, url: e.url, file: e.title.into(), time: e.time, got: size, size, state, op: None, asking: None, new: false, since: (now, 0), shown: now }
+            Down { id, tab: 0, url: e.url, file: e.title.into(), time: e.time, got: size, size, state, op: None, asking: None, new: false, since: (now, 0), shown: now, lost: false }
         }).collect()
     }
 
@@ -114,7 +168,7 @@ impl Down {
             },
             State::Paused => format!("Paused at {of}"),
             State::Failed(why) => why.clone(),
-            State::Done if !self.file.exists() => "Moved or deleted".into(),
+            State::Done if self.lost => "Moved or deleted".into(),
             State::Done => format!("{}, {}, {} {}{}", bytes(self.got), host(&self.url), date(self.time), time(self.time), if self.open_road() { ", not a secure connection" } else { "" }),
         }
     }
@@ -209,7 +263,7 @@ impl App {
         // shortcut: the same file asked for twice at once from one tab shows once, compare the engine's own ids if it ever gives them
         let again = |d: &Down| d.running() && d.asking.is_none() && d.tab == tab && d.url == url;
         downs.extract_if(.., |d| again(d)).for_each(|d| std::mem::forget(d.op)); // letting go of it silences the new one too
-        downs.push(Down { id, tab, url, file: file.clone(), time: pages::now(), got: 0, size: size.max(0), state: State::Running, op: Some(op), asking, new: true, since: (now, 0), shown: now });
+        downs.push(Down { id, tab, url, file: file.clone(), time: pages::now(), got: 0, size: size.max(0), state: State::Running, op: Some(op), asking, new: true, since: (now, 0), shown: now, lost: false });
         if downs.len() > DOWNS_MAX {
             if let Some(i) = downs.iter().position(|d| !d.running()) {
                 downs.remove(i);
@@ -228,7 +282,7 @@ impl App {
     fn downs_moved(&mut self) {
         self.layout();
         self.refill();
-        push_others(|| Ev::Changed("downloads.txt".into()));
+        push_others(|| Ev::Changed(DOWNS.into()));
     }
 
     /// The user chose where it goes, or that it doesn't.
@@ -284,7 +338,7 @@ impl App {
         let (name, kind, risky, open_road, cancelled) = (d.name(), d.kind(), d.risky(), d.open_road(), why == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED);
         let tab = d.tab;
         if new == State::Done {
-            (d.op, d.size) = (None, d.got);
+            (d.op, d.size, d.lost) = (None, d.got, !d.file.exists());
         }
         drop(downs);
         match new {
@@ -306,6 +360,11 @@ impl App {
         self.show_downs();
     }
 
+    /// When the list opens: on a slow disk this is too much to do each time it is drawn.
+    pub(super) fn look_for_files(&self) {
+        self.downs.borrow_mut().iter_mut().filter(|d| d.state == State::Done).for_each(|d| d.lost = !d.file.exists());
+    }
+
     fn show_downs(&mut self) {
         if self.front().is_some_and(|t| t.kind == Kind::Downloads) {
             self.refill();
@@ -320,11 +379,19 @@ impl App {
         if self.store.private {
             return;
         }
+        if self.store.unread(DOWNS) {
+            // the list of before couldn't be read at the start
+            let mut downs = self.downs.borrow_mut();
+            let next = downs.iter().map(|d| d.id).max().unwrap_or(0);
+            let mut old = Down::load(&self.store);
+            old.iter_mut().for_each(|d| d.id += next);
+            downs.splice(0..0, old);
+        }
         let rows: Vec<Entry> = self.downs.borrow().iter().filter(|d| d.asking.is_none()).map(|d| Entry {
             url: tools::clean_url(&d.url), title: d.file.to_string_lossy().into(), time: d.time,
             place: match &d.state { State::Failed(why) => format!("{} {why}", d.got), State::Done => d.got.to_string(), _ => format!("{} {CUT}", d.got) },
         }).collect();
-        self.store.save("downloads.txt", &rows);
+        self.store.save(DOWNS, &rows);
     }
 
     /// Their page is gone, or all pages are.
@@ -345,7 +412,11 @@ impl App {
         let Some(d) = downs.iter().find(|d| d.id == id) else { return };
         let (state, op, file, url, name, risky) = (d.state.clone(), d.op.clone(), d.file.clone(), d.url.clone(), d.name(), d.risky());
         drop(downs);
-        let missing = |app: &mut App| app.say("The file was moved or deleted.".into());
+        let missing = |app: &mut App| {
+            app.look_for_files();
+            app.refill();
+            app.say("The file was moved or deleted.".into());
+        };
         match what {
             DownDo::Press => match (&state, &op) {
                 (State::Running, Some(op)) => drop(unsafe { op.Pause() }),
@@ -461,7 +532,7 @@ impl App {
 
     pub(super) fn down_rows(&self, w: &[String]) -> Vec<Row> {
         let mut out: Vec<Row> = self.downs.borrow().iter().rev().filter(|d| pages::matches(w, &d.name(), &d.url)).map(|d| {
-            let gone = d.state == State::Done && !d.file.exists();
+            let gone = d.state == State::Done && d.lost;
             let button = match &d.state {
                 State::Running => "Pause",
                 State::Paused => "Resume",
@@ -494,30 +565,35 @@ impl App {
 
     // ---- notes and bookmarks ----
 
-    pub(super) fn add_note(&mut self, text: &str, from: &str) {
+    /// False when it isn't kept.
+    pub(super) fn add_note(&mut self, text: &str, from: &str) -> bool {
         if self.store.private {
-            return self.say("Notes are off in private windows.".into());
+            self.say("Notes are off in private windows.".into());
+            return false;
         }
         let note = Entry { url: from.into(), title: text.split_whitespace().collect::<Vec<_>>().join(" "), time: pages::now(), place: String::new() };
-        self.change_notes(|list| list.push(note), None);
+        if !self.change_notes(|list| list.push(note), None) {
+            return false;
+        }
         if !self.front().is_some_and(|t| t.kind == Kind::Notes) {
             self.say_with("Saved to Notes.".into(), "Show", Ev::Do(Action::Notes));
         }
+        true
     }
 
-    /// With the old list, the user can take it back.
-    pub(super) fn change_notes(&mut self, f: impl FnOnce(&mut Vec<Entry>), old: Option<Vec<Entry>>) {
+    /// With the old list, the user can take it back. False when nothing changed, because the notes can't be read.
+    pub(super) fn change_notes(&mut self, f: impl FnOnce(&mut Vec<Entry>), old: Option<Vec<Entry>>) -> bool {
         if self.store.private {
-            return;
+            return false;
         }
-        self.notes = self.store.read("notes.txt"); // another window may have added some
-        f(&mut self.notes);
-        self.store.save("notes.txt", &self.notes);
+        let Some((_, new)) = self.store.change("notes.txt", f) else { return false }; // another window may have added some
+        self.notes = new;
         self.refill();
         if let Some(old) = old {
             self.undo = Some(Undo::Notes(old));
             self.say_with("Note removed.".into(), "Undo", Ev::Undo);
         }
+        true
     }
 
     pub(super) fn marks_changed(&mut self) {
@@ -527,11 +603,13 @@ impl App {
     }
 
     pub(super) fn import(&mut self, name: &str, file: &Path) {
-        let old = self.store.bookmarks.clone();
-        match self.store.import(file) {
-            None => tell(format!("No bookmarks found in {name}. Choose a file that a browser made with \"Export bookmarks\".")),
-            Some(0) => self.say(format!("You already have all bookmarks from {name}.")),
-            Some(n) => {
+        let Some(done) = self.store.import(file) else {
+            return tell(format!("No bookmarks found in {name}. Choose a file that a browser made with \"Export bookmarks\"."));
+        };
+        let Some(old) = done else { return };
+        match self.store.bookmarks.len() - old.len() {
+            0 => self.say(format!("You already have all bookmarks from {name}.")),
+            n => {
                 self.undo = Some(Undo::Bookmarks(old));
                 self.marks_changed();
                 self.say_with(format!("Added {}.", many(n, "bookmark")), "Undo", Ev::Undo);
@@ -575,7 +653,7 @@ impl App {
                 self.store.change_history(|list| *list = old);
                 self.refill();
             }
-            Undo::Notes(old) => self.change_notes(|list| *list = old, None),
+            Undo::Notes(old) => drop(self.change_notes(|list| *list = old, None)),
             Undo::Looks(old) => self.change_looks(|list| *list = old, None),
             Undo::Tabs(n) => (0..n).for_each(|_| self.reopen()),
             Undo::Dark(old) => {
@@ -627,7 +705,7 @@ impl App {
             let from = self.dir.join(f);
             !from.exists() || std::fs::copy(from, dir.join(f)).is_ok()
         };
-        let ok = std::fs::create_dir_all(&dir).is_ok() && ["bookmarks.txt", "notes.txt", "settings.txt", "themes.txt", "dark.json"].into_iter().chain(SITE_FILES).all(copy);
+        let ok = std::fs::create_dir_all(&dir).is_ok() && BACKUP.into_iter().all(copy);
         self.saved(ok.then_some(dir), "Backup saved. Passwords and cookies are not in it.");
     }
 
@@ -636,8 +714,11 @@ impl App {
         if self.store.private {
             return self.say("Do this in a normal window.".into());
         }
-        if !from.join("settings.txt").exists() && !from.join("bookmarks.txt").exists() {
+        if !BACKUP.iter().any(|f| from.join(f).exists()) {
             return tell("There is no backup in this folder. Choose the folder named \"Aqualite backup\" and a date.".into());
+        }
+        if let Some(f) = BACKUP.iter().find(|f| store::read_file(&from.join(f)).is_none()) {
+            return tell(format!("The backup could not be restored. Aqualite can't read {f} in it. Nothing has changed."));
         }
         let other = Store::load(from.into(), true);
         let notes = other.read("notes.txt");
@@ -645,21 +726,28 @@ impl App {
         let marks = other.bookmarks.clone();
         self.store.change_bookmarks(|list| marks.into_iter().for_each(|b| if !list.iter().any(|x| x.url == b.url) { list.push(b) }));
         self.change_notes(|list| notes.into_iter().for_each(|n| if !list.contains(&n) { list.push(n) }), None);
-        for f in SITE_FILES {
-            let read = |d: &Path| std::fs::read_to_string(d.join(f)).unwrap_or_default();
-            let (mine, more) = (read(&self.dir), read(from));
-            let new: Vec<&str> = more.lines().filter(|l| !mine.lines().any(|m| m == *l)).collect();
-            if !new.is_empty() {
-                store::write_file(&self.dir.join(f), &format!("{}{}{}\n", mine.trim_end(), if mine.trim().is_empty() { "" } else { "\n" }, new.join("\n")));
-            }
+        let no_room = add_backup(&mut self.store, from, |n| boxes::had_jar(&self.dir, n));
+        commands::set_own(&self.store.read("keys.txt"));
+        shield::with(|s| s.read_choices());
+        if from.join("dark.json").exists() {
+            crate::dark::with(|p| p.restore(from));
         }
-        sites::with(|s| s.init(&self.dir, false));
-        crate::dark::with(|p| p.restore(from));
-        self.store.swap_settings(Some(other.into_settings()));
+        if from.join("settings.txt").exists() {
+            self.store.swap_settings(Some(other.into_settings()));
+        }
         self.load_theme();
         self.apply_settings();
         self.marks_changed();
-        self.say("Restored. Choices for single sites work after the next start.".into());
+        self.look_at_followed();
+        crate::update_filters(false); // the lists and rules of the backup
+        if !no_room.is_empty() {
+            tell(format!("There was no room for every separate login. These were left out: {}.", no_room.join(", ")));
+        }
+        if self.tabs.iter().any(|t| t.page().is_some()) {
+            self.say_with("Restored. Open pages change when they are loaded again.".into(), "Reload all", Ev::Do(Action::ReloadAll));
+        } else {
+            self.say("Restored.".into());
+        }
     }
 
     // ---- clearing ----
@@ -780,6 +868,41 @@ mod tests {
         assert_eq!(left(10, 60, 10.).as_deref(), Some("1 minute"));
         assert_eq!(left(10, 5, 10.).as_deref(), Some("5 seconds"));
         assert!(left(0, 5, 10.).is_none() && left(5, 5, 0.5).is_none());
+    }
+
+    #[test]
+    fn a_backup_adds() {
+        let dir = std::env::temp_dir().join(format!("aqualite-restore-{}", std::process::id()));
+        let (mine, from) = (dir.join("mine"), dir.join("backup"));
+        let write = |d: &Path, files: &[(&str, &str)]| files.iter().for_each(|(f, t)| std::fs::write(d.join(f), t).unwrap());
+        for d in [&mine, &from] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        write(&mine, &[("keys.txt", "Mute\tF8\n"), ("engines.txt", "https://a.com/?q=%s\ta\t0\ta\n"), ("tags.txt", "https://a.com/\tmy note\n"),
+            ("containers.txt", "1\tWork\n2\tHome\n"), ("sites.txt", "a.com\tin2 popups\n"), ("allowed-sites.txt", "a.com\n"), ("my-lists.txt", "https://l.com/1")]);
+        // one is Home here, two is another one, and only four is still free
+        write(&from, &[("keys.txt", "Mute\tF9\nPin\tF8\nUnload\tF7\n"), ("engines.txt", "https://b.com/?q=%s\tb\t0\tA\nhttps://c.com/?q=%s\tc\t0\tc\n"),
+            ("tags.txt", "https://a.com/\ttheirs\nhttps://b.com/\tb\n"), ("apps.txt", "https://app.com/\tapp\n"), ("follow.txt", "https://f.com/\tf\t5\t00ff\n"),
+            ("containers.txt", "1\thome\n2\tBank\n3\tShop\n"), ("sites.txt", "a.com\tin1 in2 muted\nb.com\tin1\nc.com\tin2\nd.com\tin3\n"),
+            ("allowed-sites.txt", "a.com\nb.com\n"), ("hidden-parts.txt", "a.com\t.x\n"), ("my-lists.txt", "https://l.com/1\nhttps://l.com/2\nhttp://bad.com/\n")]);
+        let mut s = Store::load(mine.clone(), false);
+        sites::with(|x| x.init(&mine, false));
+        let text = |f: &str| std::fs::read_to_string(mine.join(f)).unwrap();
+        assert_eq!(add_backup(&mut s, &from, |n| n != 4), ["Shop"]);
+        let once: Vec<String> = BACKUP.iter().filter(|f| mine.join(f).exists()).map(|f| text(f)).collect();
+        assert_eq!(s.read("keys.txt").iter().map(|e| (e.url.as_str(), e.title.as_str())).collect::<Vec<_>>(), [("Mute", "F8"), ("Unload", "F7")]);
+        assert_eq!(s.engines.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+        assert_eq!((s.tag("https://a.com/"), s.tag("https://b.com/"), s.read("apps.txt").len()), ("my note", "b", 1));
+        assert_eq!((s.followed[0].time, s.followed[0].place.as_str()), (0, ""));
+        assert_eq!(s.jars.iter().map(|e| (e.url.as_str(), e.title.as_str())).collect::<Vec<_>>(), [("1", "Work"), ("2", "Home"), ("4", "Bank")]);
+        assert_eq!(text("sites.txt"), "a.com\tin2 muted popups\nb.com\tin2\nc.com\tin4\n");
+        assert_eq!((text("allowed-sites.txt"), text("hidden-parts.txt"), text("my-lists.txt")), ("a.com\nb.com\n".into(), "a.com\t.x\n".into(), "https://l.com/1\nhttps://l.com/2\n".into()));
+        // the same one again, and one of an older version, change nothing
+        add_backup(&mut s, &from, |n| n != 4);
+        BACKUP[5..].iter().for_each(|f| drop(std::fs::remove_file(from.join(f))));
+        assert!(add_backup(&mut s, &from, |_| false).is_empty());
+        assert_eq!(BACKUP.iter().filter(|f| mine.join(f).exists()).map(|f| text(f)).collect::<Vec<_>>(), once);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

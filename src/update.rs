@@ -1,6 +1,6 @@
 //! Getting new versions from the public download page. The running program is renamed, the new one
 //! takes its place, and the next start uses it.
-use std::{fs, os::windows::process::CommandExt, path::{Path, PathBuf}, process::Command, sync::Mutex};
+use std::{fs, path::{Path, PathBuf}, sync::Mutex};
 use windows::Win32::Security::Cryptography::*;
 
 const PAGE: &str = "https://github.com/Dolev24/aqualite/releases";
@@ -31,17 +31,15 @@ fn beside(exe: &Path, end: &str) -> PathBuf {
 
 /// Fetch one file over HTTPS only, redirects included.
 pub fn curl(url: &str, to: &Path) -> bool {
-    let curl = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32\\curl.exe");
-    Command::new(curl).args(["-sfL", "--proto", "=https", "--connect-timeout", "20", "-m", "600", "-o"]).arg(to).arg(url)
-        .creation_flags(0x0800_0000).status().is_ok_and(|s| s.success())
+    crate::system::curl().args(["-sfL", "--proto", "=https", "--connect-timeout", "20", "-m", "600", "-o"]).arg(to).arg(url)
+        .status().is_ok_and(|s| s.success())
 }
 
 /// The same for something small, which isn't kept. `secs` is how long it may take.
 pub fn fetch(url: &str, secs: u32) -> Option<Vec<u8>> {
-    let curl = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32\\curl.exe");
     // only for testing, a page on this PC has no certificate
     let kinds = if url.starts_with("http://127.0.0.1:") { "=http" } else { "=https" };
-    let out = Command::new(curl).args(["-qsfLg", "--compressed", "--proto", kinds, "--max-filesize", "8000000", "-m", &secs.to_string(), "--", url]).creation_flags(0x0800_0000).output().ok()?;
+    let out = crate::system::curl().args(["-sfLg", "--compressed", "--proto", kinds, "--max-filesize", "8000000", "-m", &secs.to_string(), "--", url]).output().ok()?;
     out.status.success().then_some(out.stdout)
 }
 

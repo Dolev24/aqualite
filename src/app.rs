@@ -25,7 +25,9 @@ mod split;
 mod site;
 mod tabs;
 mod theme;
+mod live;
 mod translate;
+pub use live::MOST as LIVE_MOST;
 mod unmark;
 mod volume;
 mod webapps;
@@ -121,7 +123,7 @@ pub enum How { Here, Tab, Back, End, Private, Window, Side }
 
 /// What a script in a page was asked to do.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Tool { Reader, Aloud, Pip, Speed, AllowCopy, Unstick, Info, Pick, Search, Offers, Quiet, Play, Seek, Colour, Area(bool) }
+pub enum Tool { Reader, Aloud, Pip, Speed, AllowCopy, Unstick, Info, Pick, Search, Offers, Quiet, Play, Seek, Colour, Sample, Area(bool) }
 
 pub enum Ev {
     Do(Action),
@@ -211,6 +213,8 @@ pub enum Ev {
     RowHover(POINT),
     /// The slider on the Settings page is held, with the mouse this far from the left.
     RowSlide(i32),
+    /// The mouse let go of the slider.
+    RowSlid,
     RowClick(POINT, How),
     RowRight(POINT),
     RightClick(POINT),
@@ -297,6 +301,14 @@ pub enum Ev {
     TranslateAs(u32, String),
     /// What the hidden page made of the words.
     Translated(u32, String),
+    /// The page in this tab has its text.
+    Parsed(u32),
+    /// A page that is being translated wants these texts.
+    LiveTexts(u32, String),
+    /// Whether it is the language of the page, and which.
+    LiveAs(bool, &'static str),
+    LiveOff(u32),
+    LiveMenu,
     Wallpaper(String),
     HideButton(&'static str),
     EditFile(PathBuf),
@@ -379,7 +391,7 @@ impl Ev {
             Ev::PageReady(id, _) | Ev::Loading(id, _) | Ev::Instead(id, ..) | Ev::NewDocument(id) | Ev::Dark(id, _) | Ev::Kept(id) | Ev::Visited(id) | Ev::Failed(id, _) | Ev::Url(id, _) | Ev::Title(id, _) | Ev::CanMove(id, ..)
             | Ev::Icon(id, ..) | Ev::Zoomed(id, _) | Ev::Blocked(id) | Ev::CloseTab(id) | Ev::CloseAnyway(id) | Ev::FullScreen(id, _) | Ev::Download(id, ..) | Ev::Idle(id, ..) | Ev::Frozen(id)
             | Ev::Typed(id, _) | Ev::PopupRefused(id) | Ev::OfferKey(id, _) | Ev::KeyUsed(id, _) | Ev::PageFocus(id) | Ev::Volume(id, _) | Ev::Sound(Input::Playing(id, _) | Input::Limited(id, _) | Input::Set(id, _) | Input::Slide(id, _))
-            | Ev::Answer(id, ..) | Ev::HidePart(id, ..) | Ev::Copied(id) | Ev::TranslationShown(id, ..) | Ev::TranslateAs(id, _) | Ev::Translated(id, _) | Ev::Gesture(id, ..) | Ev::Popup(Popup { opener: id, .. }, _) => Some(*id),
+            | Ev::Answer(id, ..) | Ev::HidePart(id, ..) | Ev::Copied(id) | Ev::TranslationShown(id, ..) | Ev::TranslateAs(id, _) | Ev::Translated(id, _) | Ev::Parsed(id) | Ev::LiveTexts(id, _) | Ev::LiveOff(id) | Ev::Gesture(id, ..) | Ev::Popup(Popup { opener: id, .. }, _) => Some(*id),
             _ => None,
         }
     }
@@ -515,7 +527,9 @@ struct Tab {
     picking: bool,
     /// It is an article, and it is in a language the user doesn't read.
     offers: (bool, bool),
-    /// The address its page is loading out of sight, for an empty tab whose user is still typing it.
+    /// Shown in another language.
+    live: Option<live::Live>,
+    /// The address its page is loading out of sight, for an empty tab whose user is still typing it. Empty: none yet.
     ahead: Option<String>,
 }
 
@@ -694,6 +708,10 @@ pub struct App {
     jobs: Vec<(u8, Job)>,
     panel_jar: u8,
     translating: Option<translate::Translating>,
+    /// Translates whole pages.
+    engine: live::Engine,
+    /// A language for one is being downloaded.
+    fetching_page: bool,
     /// A language is being downloaded.
     fetching: bool,
     /// How many answers "Clear browsing data" still waits for.
@@ -799,6 +817,7 @@ impl Drop for App {
 impl App {
     pub fn new(w: Windows, dir: PathBuf, private: bool, bare: bool) -> Self {
         let mut store = Store::load(dir.clone(), private);
+        commands::set_own(&store.read("keys.txt"));
         let first_run = !private && !dir.join("settings.txt").exists() && store.history.is_empty() && store.bookmarks.is_empty();
         store.trim_history(now());
         let mut app = Self {
@@ -806,7 +825,7 @@ impl App {
             scroll: Scroll::default(), pull: None, rects: vec![], room: 0, mouse: POINT::default(), aim: None, news: String::new(), news_button: None, undo: None,
             closed: if private { vec![] } else { store.read("closed.txt") }, notes: if private { vec![] } else { store.read("notes.txt") }, downs: Down::shared(&store),
             store, dir, bare, gone: false, desk: 0, parked: false, backdrop: Default::default(), asked: String::new(), asking: false, engine_words: Default::default(), peeking: false, side_open: false, name: String::new(), applied: Cell::new(0), picked: vec![], drag: None, drop_state: Default::default(), unread: Cell::new(0), engine_fault: String::new(), tabs: vec![], groups: vec![], active: 0, pair: None, first_tab: Cell::new(0), follow: Cell::new(true),
-            panel: View::None, panel_id: web::PANELS + next_id(), panel_shown: false, jobs: vec![], panel_jar: 0, translating: None, fetching: false, clearing: 0, rows: vec![], drops: vec![], update: None, offered: None, bar_widths: vec![], menu: None, hover: None, focus: None, restore: None,
+            panel: View::None, panel_id: web::PANELS + next_id(), panel_shown: false, jobs: vec![], panel_jar: 0, translating: None, engine: live::Engine::new(), fetching_page: false, fetching: false, clearing: 0, rows: vec![], drops: vec![], update: None, offered: None, bar_widths: vec![], menu: None, hover: None, focus: None, restore: None,
             page_full: false, on_top: false, tab_width: Cell::new(None), drop_mouse: POINT::default(), unfolded: vec![], folder: None,
             clear: [true, true, true, true, false, false], clear_from: 0, permits: vec![], jars: vec![], glass: false, trying: None, dock: None, dock_wide: 400, site_menu: None, processes: vec![], used: vec![], first_run, last_tabs: vec![], running: false, scale: 100, turned: 0, leaving: false,
             sleep_after: Duration::ZERO, close_after: Duration::ZERO, channels_checked: None, sound: Sound::default(), unmark: None, dark: DarkMenu::default(), theme: look(0, 0, true, false, 0, [None; 4]),
@@ -1004,7 +1023,10 @@ impl App {
                 }
                 self.fit_site(id);
             }
-            Ev::Kept(id) => if let Some(p) = self.tab(id).and_then(|t| t.page()) { p.catch_up() },
+            Ev::Kept(id) => if let Some(p) = self.tab(id).and_then(|t| t.page()) {
+                p.catch_up();
+                self.live_back(id);
+            },
             Ev::DarkMenu(input) => self.dark_event(input),
             Ev::Dark(id, asked) => if self.tab(id).and_then(|t| t.page()).is_some_and(|p| p.answer(asked)) {
                 self.repaint();
@@ -1024,6 +1046,7 @@ impl App {
                 self.ask_offers(id);
                 self.remember_visit(id);
             }
+            Ev::Failed(id, _) if id == self.engine.id => self.engine_failed(),
             Ev::Failed(id, _) if is_panel(id) && self.running => self.translated(""),
             Ev::Failed(id, code) => self.load_failed(id, code),
             Ev::Url(id, url) => {
@@ -1129,6 +1152,7 @@ impl App {
                 self.tabs.iter_mut().for_each(|t| drop(t.drop_page()));
                 self.downs_died(None);
                 self.close_panel();
+                self.engine_close();
                 self.select(self.active);
             }
             Ev::NewEngine => {
@@ -1204,6 +1228,7 @@ impl App {
             Ev::ExtensionAdded(res) => {
                 match res {
                     Ok(e) => {
+                        self.store.again("extensions.txt");
                         let mut list = self.store.extensions.clone();
                         let known = list.iter().any(|x| x.id == e.id);
                         list.retain(|x| x.id != e.id);
@@ -1222,6 +1247,7 @@ impl App {
                 self.close_panel();
             }
             Ev::ExtensionRemoved(id) => {
+                self.store.again("extensions.txt");
                 let (gone, keep): (Vec<_>, Vec<_>) = self.store.extensions.drain(..).partition(|e| e.id == id);
                 self.store.set_extensions(keep);
                 gone.iter().for_each(|e| self.delete_copy(&e.dir));
@@ -1229,6 +1255,7 @@ impl App {
                 self.close_panel();
             }
             Ev::ExtensionSwitched(id, on) => {
+                self.store.again("extensions.txt");
                 let mut list = self.store.extensions.clone();
                 list.iter_mut().filter(|e| e.id == id).for_each(|e| e.on = on);
                 self.store.set_extensions(list);
@@ -1245,6 +1272,7 @@ impl App {
             Ev::ScrollBar(code) => self.bar_moved(code),
             Ev::RowHover(p) => self.row_hover(p),
             Ev::RowSlide(x) => self.slide(x),
+            Ev::RowSlid => self.slid(),
             Ev::RowClick(p, how) => self.row_click(p, how),
             Ev::RowRight(p) => {
                 if let Some(i) = self.row_at(p).filter(|i| !self.rows[*i].head) {
@@ -1255,6 +1283,7 @@ impl App {
             Ev::Suggest => {
                 self.suggest();
                 self.aim = None;
+                self.warm_up();
                 self.soon_ahead();
             }
             Ev::Ahead => self.look_ahead(),
@@ -1356,15 +1385,16 @@ impl App {
                 }
             }
             Ev::SearchFor(words) => self.open_at(store::search(&words, self.store.engine().1), How::Tab),
-            Ev::Note(text, from) => self.add_note(&text, &from),
-            Ev::EditNote(old, text) => self.change_notes(|list| list.iter_mut().filter(|n| **n == old).for_each(|n| n.title.clone_from(&text)), None),
+            Ev::Note(text, from) => drop(self.add_note(&text, &from)),
+            Ev::EditNote(old, text) => drop(self.change_notes(|list| list.iter_mut().filter(|n| **n == old).for_each(|n| n.title.clone_from(&text)), None)),
             Ev::AskNote(note) => ask(Ask::Text { label: "Note".into(), text: note.title.clone(), fits: |t| !t.trim().is_empty(), rule: "Type something first.", then: Box::new(move |t| Ev::EditNote(note, t)) }),
             Ev::Bookmark(url, title, folder) => {
                 self.store.bookmark(&url, &title, &folder);
                 self.marks_changed();
             }
             Ev::RemoveBookmark(url) => {
-                self.undo = Some(Undo::Bookmarks(self.store.remove_bookmark(&url)));
+                let Some(old) = self.store.remove_bookmark(&url) else { return };
+                self.undo = Some(Undo::Bookmarks(old));
                 self.marks_changed();
                 self.say_with("Bookmark removed.".into(), "Undo", Ev::Undo);
             }
@@ -1385,7 +1415,8 @@ impl App {
                 self.marks_changed();
             }
             Ev::SortMarks(folder) => {
-                self.undo = Some(Undo::Bookmarks(self.store.sort_bookmarks(&folder)));
+                let Some(old) = self.store.sort_bookmarks(&folder) else { return };
+                self.undo = Some(Undo::Bookmarks(old));
                 self.marks_changed();
                 self.say_with("Sorted by name.".into(), "Undo", Ev::Undo);
             }
@@ -1417,7 +1448,7 @@ impl App {
                 self.marks_changed();
             }
             Ev::RemoveFolder(name) => {
-                let old = self.store.change_bookmarks(|list| list.retain(|b| !store::within(&b.place, &name)));
+                let Some(old) = self.store.change_bookmarks(|list| list.retain(|b| !store::within(&b.place, &name))) else { return };
                 let n = old.len() - self.store.bookmarks.len();
                 self.undo = Some(Undo::Bookmarks(old));
                 self.folder = None;
@@ -1431,10 +1462,13 @@ impl App {
             Ev::StarAll(name) => {
                 let all: Vec<Entry> = self.tabs.iter().filter(|t| t.is_site()).map(|t| Entry { place: name.clone(), ..Entry::new(&t.url, t.label()) }).collect();
                 let n = all.len();
-                self.store.change_bookmarks(|list| {
+                let saved = self.store.change_bookmarks(|list| {
                     list.retain(|b| b.place != name || !all.iter().any(|a| a.url == b.url));
                     list.extend(all);
                 });
+                if saved.is_none() {
+                    return;
+                }
                 self.marks_changed();
                 self.say_with(format!("Saved {} in {name}.", many(n, "tab")), "Show", Ev::OpenFolder(name));
             }
@@ -1490,11 +1524,13 @@ impl App {
             }
             Ev::AddEngine(e) => {
                 let key = e.place.clone();
-                self.change_engines(|list| {
+                let added = self.change_engines(|list| {
                     list.retain(|o| o.place != e.place);
                     list.push(e);
                 });
-                self.say(format!("Type :{key} and what you look for."));
+                if added {
+                    self.say(format!("Type :{key} and what you look for."));
+                }
             }
             Ev::SearchMenu(words) => self.search_menu(Some(words)),
             Ev::DropRight(p) => {
@@ -1524,7 +1560,7 @@ impl App {
             Ev::Say(text) => self.say(text),
             Ev::SetLists(text) => {
                 let lists: Vec<&str> = text.split_whitespace().filter(|u| u.starts_with("https://")).collect();
-                store::write_file(&self.dir.join(shield::OWN_LISTS), &lists.join("\n"));
+                store::save_file(&self.dir.join(shield::OWN_LISTS), &lists.join("\n"));
                 self.refill();
                 crate::update_filters(true);
             }
@@ -1542,6 +1578,15 @@ impl App {
             }
             Ev::TranslationShown(_, n, page, around) => self.translation_shown(n, page, around),
             Ev::TranslateAs(id, asked) => self.translate_as(id, &asked),
+            Ev::Translated(id, answer) if id == self.engine.id => self.live_answer(&answer),
+            Ev::Parsed(id) => self.live_next(id),
+            Ev::LiveTexts(id, word) => self.live_texts(id, &word),
+            Ev::LiveAs(page, lang) => self.live_as(page, lang),
+            Ev::LiveOff(id) => self.live_off(id),
+            Ev::LiveMenu => {
+                let items = self.live_items();
+                self.menu_under(Part::Translate, false, items);
+            }
             Ev::Translated(_, answer) => self.translated(&answer),
             Ev::Wallpaper(url) => self.wallpaper(url),
             Ev::HideButton(name) => self.hide_button(name),
@@ -1588,11 +1633,12 @@ impl App {
                 let Some(c) = commands::command(a) else { return };
                 let key = key.map(|k| commands::tidy_key(&k).unwrap_or_default());
                 let had = key.as_deref().filter(|k| !k.is_empty()).and_then(commands::owner).filter(|o| o.act != a);
-                let mut list: Vec<Entry> = self.store.read("keys.txt");
-                list.retain(|e| e.url != c.id());
-                list.extend(key.map(|k| Entry::new(c.id(), k)));
-                self.store.save("keys.txt", &list);
-                commands::set_own(&list.into_iter().map(|e| (e.url, e.title)).collect::<Vec<_>>());
+                let changed = self.store.change("keys.txt", |list| {
+                    list.retain(|e| e.url != c.id());
+                    list.extend(key.map(|k| Entry::new(c.id(), k)));
+                });
+                let Some((_, list)) = changed else { return };
+                commands::set_own(&list);
                 self.refill();
                 if let Some(o) = had {
                     self.say(format!("\"{}\" had this shortcut before and lost it.", o.name));
@@ -1716,6 +1762,7 @@ impl App {
                 self.take_back(now());
                 self.look_at_followed();
                 self.sleep_idle_tabs();
+                self.engine_rest();
                 if self.on(Setting::Twitch) && !self.store.private {
                     self.look_for_streams();
                 }
@@ -1938,11 +1985,7 @@ impl App {
                 }
             }
             Action::Reader | Action::ReadAloud | Action::Pip | Action::ShotPart | Action::ReadPart | Action::PickColour | Action::Seek(_) | Action::Speed(_) | Action::AllowCopy | Action::Unstick | Action::PageInfo | Action::HidePart => self.use_tool(a),
-            Action::Translate => {
-                let url = tools::translate_url(&tab.url, &language());
-                self.open_at(url, How::Tab);
-                self.say("Google Translate was sent this address.".into());
-            }
+            Action::Translate => self.translate_page(),
             Action::DarkPage => {
                 let url = tab.url.clone();
                 self.site_do(url, SiteDo::Dark);
@@ -2087,7 +2130,7 @@ impl App {
             }
             Action::SaveHistory => ask(Ask::Save { name: "History.csv".into(), folder: None, then: Box::new(Ev::ExportHistory), other: None }),
             Action::Dedupe => {
-                let old = self.store.remove_doubles();
+                let Some(old) = self.store.remove_doubles() else { return };
                 let n = old.len() - self.store.bookmarks.len();
                 if n == 0 {
                     return self.say("No duplicate bookmarks.".into());
@@ -2144,7 +2187,8 @@ impl App {
                 self.say(if on { "Ads are allowed in this tab until you close it." } else { "Ads are blocked in this tab again." }.into());
             }
             Action::OwnLists => {
-                let now = std::fs::read_to_string(self.dir.join(shield::OWN_LISTS)).unwrap_or_default();
+                let file = self.dir.join(shield::OWN_LISTS);
+                let Some(now) = store::read_file(&file) else { return store::not_saved(&file) }; // what is typed would take its place
                 ask(Ask::Text { label: "Addresses of block lists, with a space between them".into(), text: now.split_whitespace().collect::<Vec<_>>().join(" "), fits: |t| t.split_whitespace().all(|u| u.starts_with("https://")), rule: "Each has to start with https://", then: Box::new(Ev::SetLists) });
             }
             Action::ClearData if self.store.private => tell("Close this private window to clear everything in it.".into()),
@@ -2264,8 +2308,9 @@ impl App {
             Action::AddNote => {
                 let text = window_text(self.find);
                 if !text.trim().is_empty() {
-                    let _ = unsafe { SetWindowTextW(self.find, w!("")) };
-                    self.add_note(&text, "");
+                    if self.add_note(&text, "") {
+                        let _ = unsafe { SetWindowTextW(self.find, w!("")) };
+                    }
                 }
             }
             Action::CopyError => self.handle(Ev::Copy(self.engine_fault.clone(), "Error copied")),
@@ -2370,8 +2415,8 @@ impl App {
             "keys.txt" | "themes.txt" => {}
             "engines.txt" | "containers.txt" | "follow.txt" => {}
             "tags.txt" => {}
-            "closed.txt" => self.closed = self.store.read(name),
-            "notes.txt" => self.notes = self.store.read(name),
+            "closed.txt" => self.closed = self.store.look(name).unwrap_or(std::mem::take(&mut self.closed)),
+            "notes.txt" => self.notes = self.store.look(name).unwrap_or(std::mem::take(&mut self.notes)),
             "downloads.txt" => self.layout(),
             "dark.json" => self.dark_changed(),
             // nothing may be left of what was visited

@@ -1,5 +1,5 @@
 //! Small things Windows does for us: clipboard, known folders, power, memory of a process, default browser, taskbar.
-use std::path::{Path, PathBuf};
+use std::{os::windows::process::CommandExt, path::{Path, PathBuf}, process::Command};
 use windows::{
     Win32::{
         Foundation::*,
@@ -13,6 +13,20 @@ use windows::{
 
 const TEXT: u32 = 13; // CF_UNICODETEXT
 const BITMAP: u32 = 2; // CF_BITMAP
+
+/// A program that comes with Windows, without a black window. Not one of the same name from somewhere else.
+pub fn tool(name: &str) -> Command {
+    let mut c = Command::new(Path::new(&std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join(name));
+    c.creation_flags(0x0800_0000);
+    c
+}
+
+/// -q has to be the first word: a file with settings for curl on this PC changes nothing here.
+pub fn curl() -> Command {
+    let mut c = tool("curl.exe");
+    c.arg("-q");
+    c
+}
 
 pub fn copy(hwnd: HWND, text: &str) -> bool {
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
@@ -382,6 +396,14 @@ pub fn text_scale() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_of_windows() {
+        let c = curl();
+        assert!(c.get_args().next().is_some_and(|a| a == "-q") && Path::new(c.get_program()).is_file() && Path::new(tool("tar.exe").get_program()).is_file());
+        // nothing before a program's own words
+        assert_eq!(tool("tar.exe").get_args().count(), 0);
+    }
 
     #[test]
     fn registering_stays_in_its_place() {

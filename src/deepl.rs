@@ -1,5 +1,5 @@
 //! Translating the words that are selected, with DeepL and the user's own key.
-use std::{io::Write, os::windows::process::CommandExt, process::{Command, Stdio}};
+use std::{io::Write, process::Stdio};
 
 pub fn good_key(key: &str) -> bool {
     (20..100).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_:".contains(&b))
@@ -42,8 +42,7 @@ pub fn translate(key: &str, words: &str, to: &str) -> Result<String, &'static st
     let at = own.unwrap_or_else(|| format!("https://api{}.deepl.com/v2/translate", if key.ends_with(":fx") { "-free" } else { "" }));
     let words: String = words.chars().take(5000).collect();
     let run = || -> std::io::Result<String> {
-        let curl = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32\\curl.exe");
-        let mut c = Command::new(curl).args(["-qsg", "-m", "15", "-w", "\\n%{http_code}", "-K", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).creation_flags(0x0800_0000).spawn()?;
+        let mut c = crate::system::curl().args(["-sg", "-m", "15", "-w", "\\n%{http_code}", "-K", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         c.stdin.take().map(|mut i| i.write_all(order(&at, key, &words, to).as_bytes())).transpose()?;
         Ok(String::from_utf8_lossy(&c.wait_with_output()?.stdout).into_owned())
     };

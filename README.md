@@ -33,7 +33,7 @@ about 10 MB. Pages are drawn by WebView2, the Chromium engine that comes with Wi
   contrast, sepia, grayscale, fonts, a list of sites, settings for one site, and hours, sunset or Windows to switch it on.
   The page follows a slider while it moves, and a double-click sets it back. Hold the eye to see a page's own colours.
   Alt+Shift+D is for all websites, Alt+Shift+A for the one in front. Pop-ups of extensions keep their own colours.
-- **Page tools:** reader view, read aloud, translate a page (Google Translate) or the words you select (in a small box, on this PC, or with DeepL and your own key), QR code, screenshots of the screen or
+- **Page tools:** reader view, read aloud, translate a whole page in place, also what loads later (on this PC, right-click the button for languages), or the words you select (in a small box, on this PC, or with DeepL and your own key), QR code, screenshots of the screen or
   the whole page, save as PDF, small video window, video speed, allow copying, remove floating bars, old copies of
   missing pages.
 - **Waiting for a Twitch stream.** A background tab on an offline channel shuts down, checks once a minute
@@ -120,9 +120,9 @@ A copy you build yourself looks for updates here too, and would be replaced by t
 | `src/app/pages.rs` | Our own pages (home, history, settings, help and so on) and suggestions |
 | `src/frames.rs`, `src/app/several.rs` | All windows of the program, workspaces, dragging tabs between windows |
 | `src/app/boxes.rs` | Containers, profiles and the side panel |
-| `src/translate.rs`, `src/translate/`, `src/app/translate.rs` | Selected words in another language, in a small box |
+| `src/translate.rs`, `src/translate/`, `src/app/translate.rs`, `src/app/live.rs` | Selected words in another language, in a small box, and whole pages in place |
 | `src/app/privacy.rs`, `extra.rs`, `bar.rs` | Cookies page, safety check and locking; smaller tools; the address bar |
-| `src/app/ahead.rs` | Loading a site before it is opened |
+| `src/app/ahead.rs` | Starting the engine, and loading a site, before it is asked for |
 | `src/app/drop.rs`, `access.rs`, `webapps.rs` | What is dropped on the window, screen readers, the list of site apps |
 | `src/app/scroll.rs` | Scrolling and keyboard movement in those pages |
 | `src/app/library.rs` | Downloads, notes, undo, import, backup, clearing |

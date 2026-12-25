@@ -2,7 +2,7 @@
 //! WebView2 runs them; this module only prepares the folder it loads them from.
 use crate::store::host;
 use serde_json::Value;
-use std::{fs, os::windows::process::CommandExt, path::{Path, PathBuf}, process::Command, sync::Mutex};
+use std::{fs, path::{Path, PathBuf}, sync::Mutex};
 use windows::{Win32::System::Com::Urlmon::URLDownloadToFileW, core::HSTRING};
 
 /// An extension the user has installed.
@@ -100,8 +100,7 @@ pub fn fetch(data: &Path, id: &str, engine_version: &str, edge: bool) -> Result<
     let zip = zip_part(&crx).ok_or("The store did not offer this extension for download.")?;
     fs::write(&file, zip).map_err(|e| e.to_string())?;
     // Windows' own tar reads zip files and refuses paths that point outside the folder
-    let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32\\tar.exe");
-    let ok = Command::new(tar).arg("-xf").arg(&file).arg("-C").arg(&dir).creation_flags(0x0800_0000).status();
+    let ok = crate::system::tool("tar.exe").arg("-xf").arg(&file).arg("-C").arg(&dir).status();
     let _ = fs::remove_file(&file);
     if !ok.is_ok_and(|s| s.success()) {
         let _ = fs::remove_dir_all(&dir);
@@ -119,15 +118,21 @@ fn json(path: PathBuf) -> Option<Value> {
 
 /// Read an unpacked extension's manifest.
 pub fn inspect(dir: &Path) -> Result<Offer, String> {
-    let m = json(dir.join("manifest.json")).ok_or("This folder has no readable manifest.json, so it isn't an extension.")?;
-    let name = name(dir, &m);
+    offer(dir, &json(dir.join("manifest.json")).unwrap_or_default())
+}
+
+fn offer(dir: &Path, m: &Value) -> Result<Offer, String> {
+    if m.is_null() {
+        return Err("This folder has no readable manifest.json, so it isn't an extension.".into());
+    }
+    let name = name(dir, m);
     if m["theme"].is_object() {
         return Err(format!("\"{name}\" is a Chrome theme. Aqualite can only add extensions."));
     }
     if m["manifest_version"] != 3 {
         return Err(format!("\"{name}\" uses the old extension format (Manifest V2), which Chromium no longer runs."));
     }
-    Ok(Offer { dir: dir.into(), name, wants: wants(&m) })
+    Ok(Offer { dir: dir.into(), name, wants: wants(m) })
 }
 
 fn name(dir: &Path, m: &Value) -> String {
@@ -198,12 +203,21 @@ pub fn version(dir: &Path) -> Option<String> {
 
 /// The page to show when the user opens the extension: its pop-up, or else its settings.
 pub fn page(dir: &Path) -> Option<String> {
-    let m = json(dir.join("manifest.json"))?;
+    page_of(&json(dir.join("manifest.json"))?)
+}
+
+fn page_of(m: &Value) -> Option<String> {
     [&m["action"]["default_popup"], &m["options_ui"]["page"], &m["options_page"]]
         .into_iter()
         .filter_map(Value::as_str)
         .find(|p| !p.is_empty())
         .map(|p| p.trim_start_matches('/').to_string())
+}
+
+/// For the list of extensions: what it can do or why it doesn't work, whether it has a page, and its version.
+pub fn about(dir: &Path) -> (Result<Offer, String>, bool, String) {
+    let m = json(dir.join("manifest.json")).unwrap_or_default();
+    (offer(dir, &m), page_of(&m).is_some(), m["version"].as_str().unwrap_or_default().into())
 }
 
 #[cfg(test)]
@@ -261,10 +275,12 @@ mod tests {
         assert_eq!(o.name, "Real name");
         assert!(o.wants == "- Read and change everything on every website you visit\n");
         assert_eq!(page(&dir).as_deref(), Some("p.html"));
+        assert!(matches!(about(&dir), (Ok(o), true, v) if o.name == "Real name" && v.is_empty()));
         put(r#"{"manifest_version":3,"name":"__MSG_appname__","default_locale":"../_locales/en"}"#);
         assert_eq!(inspect(&dir).ok().unwrap().name, "__MSG_appname__");
-        put(r#"{"manifest_version":2,"name":"Old"}"#);
+        put(r#"{"manifest_version":2,"name":"Old","version":"1.2"}"#);
         assert!(inspect(&dir).is_err_and(|e| e.contains("Old")));
+        assert!(matches!(about(&dir), (Err(_), false, v) if v == "1.2"));
         put(r#"{"manifest_version":3,"name":"Pink","theme":{}}"#);
         assert!(inspect(&dir).is_err_and(|e| e.contains("theme")));
         fs::remove_dir_all(&dir).unwrap();

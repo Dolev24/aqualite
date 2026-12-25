@@ -216,6 +216,9 @@ impl App {
     }
 
     pub(super) fn cmd(&self, a: Action) -> Item {
+        if a == Action::Translate && self.front().is_some_and(|t| t.live.as_ref().is_some_and(|l| l.wanted())) {
+            return self.cmd_as(a, "Show original page");
+        }
         self.cmd_as(a, command(a).map_or("", |c| c.name))
     }
 
@@ -340,7 +343,7 @@ impl App {
             Part::Reload => vec![self.cmd(Action::Reload), self.cmd(Action::HardReload), self.cmd(Action::ReloadAll)],
             Part::Home => vec![self.cmd(Action::Home), act(Action::SetHome, "Change home page...")],
             Part::Reader => vec![self.cmd(Action::Reader), self.cmd(Action::ReadAloud)],
-            Part::Translate => vec![self.cmd(Action::Translate)],
+            Part::Translate => self.live_items(),
             Part::Zoom => vec![Zoom(self.zoom_now()), Line, self.cmd(Action::ZoomReset)],
             Part::Star => vec![self.cmd(Action::Star), self.cmd(Action::Later), self.cmd(Action::StarAll), self.cmd(Action::Bookmarks)],
             Part::Downloads => vec![self.cmd(Action::Downloads), act(Action::OpenFolder, "Open downloads folder")],

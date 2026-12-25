@@ -1,9 +1,9 @@
 //! The dark reader: Dark Reader's own code runs in the pages (`src/dark/engine.js`, made by `darkreader/build.mjs`). This
 //! is what its background page does: it keeps the choices, in the same form, and tells each page which theme it gets and
 //! which of the many fixes are for that website.
-use crate::{store::write_file, frames::push_others, app::Ev, web::{Options, Page, Script, TOKEN, at_home, is_panel, option, text}};
+use crate::{store::{not_saved, read_file, save_file, unread}, frames::push_others, app::Ev, web::{Options, Page, Script, TOKEN, at_home, is_panel, option, text}};
 use serde_json::{Value, json};
-use std::{cell::{Cell, RefCell}, fs, path::{Path, PathBuf}, sync::LazyLock};
+use std::{cell::{Cell, RefCell}, path::{Path, PathBuf}, sync::LazyLock};
 use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, Microsoft::Web::WebView2::Win32::*};
 use windows::core::*;
 
@@ -252,18 +252,19 @@ impl Prefs {
     /// A private window reads them, but doesn't write down where the user has been.
     pub fn init(&mut self, dir: &Path, private: bool) {
         let file = dir.join("dark.json");
-        let read = fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok());
-        let old = read.is_none();
+        let text = read_file(&file);
+        let read = text.as_ref().and_then(|t| serde_json::from_str(t).ok());
+        let old = read.is_none() && text.is_some(); // not when it only can't be read now
         self.all = read.unwrap_or_else(|| json!({}));
         self.repair();
         self.file = (!private).then_some(file);
         if old {
-            let read = |f: &str| fs::read_to_string(dir.join(f)).unwrap_or_default();
+            let read = |f: &str| read_file(&dir.join(f)).unwrap_or_default();
             let settings = read("settings.txt");
             // only single sites were dark: they need the switch now
             if self.take_over(&settings, &read("sites.txt")) && !private {
                 let rest: String = settings.lines().filter(|l| !l.starts_with("darken\t")).map(|l| format!("{l}\n")).collect();
-                write_file(&dir.join("settings.txt"), &format!("{rest}darken\t1\n"));
+                save_file(&dir.join("settings.txt"), &format!("{rest}darken\t1\n"));
             }
         }
     }
@@ -303,7 +304,16 @@ impl Prefs {
     fn save(&mut self) {
         self.version += 1;
         if let Some(f) = &self.file {
-            write_file(f, &serde_json::to_string_pretty(&self.all).unwrap_or_default());
+            if unread(f) {
+                // what the user chose before is in there, and not in `all`: that counts, and this change doesn't
+                not_saved(f);
+                if let Some(all) = read_file(f).and_then(|t| serde_json::from_str(&t).ok()) {
+                    self.all = all;
+                    self.repair();
+                }
+            } else {
+                save_file(f, &serde_json::to_string_pretty(&self.all).unwrap_or_default());
+            }
         }
         push_others(|| Ev::Changed("dark.json".into()));
     }
@@ -710,6 +720,28 @@ fn read(wv: ICoreWebView2, stream: String, mut have: Vec<u8>, done: Box<dyn FnOn
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_file_that_cannot_be_read() {
+        let dir = std::env::temp_dir().join(format!("aqualite-dark-held-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (file, settings, old) = (dir.join("dark.json"), dir.join("settings.txt"), r#"{"disabledFor":["a.com"]}"#);
+        fs::write(&file, old).unwrap();
+        fs::write(&settings, "brightness\t2\n").unwrap();
+        let mut p = Prefs { file: None, all: Value::Null, version: 0 };
+        let hold = crate::store::held(&file);
+        p.init(&dir, false);
+        p.set("detectDarkTheme", false.into());
+        drop(hold);
+        assert_eq!((fs::read_to_string(&file).unwrap().as_str(), fs::read_to_string(&settings).unwrap().as_str()), (old, "brightness\t2\n"));
+        p.set("detectDarkTheme", false.into()); // this one only brings back what was there
+        assert_eq!(p.list("disabledFor"), ["a.com"]);
+        p.set("detectDarkTheme", false.into());
+        let now = fs::read_to_string(&file).unwrap();
+        assert!(now.contains("a.com") && now.contains("\"detectDarkTheme\": false"));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     fn is(url: &str, pattern: &str) -> bool {
         fits(&Url::new(url), pattern)

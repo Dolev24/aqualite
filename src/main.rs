@@ -103,7 +103,6 @@ pub fn check_update(asked: bool) {
     });
 }
 
-/// Look up in the background which Twitch channels are live.
 /// What `in_background` found out, each with the window that asked.
 static NEWS: std::sync::Mutex<Vec<(isize, app::News)>> = std::sync::Mutex::new(Vec::new());
 
@@ -118,6 +117,7 @@ pub fn in_background(hwnd: HWND, job: impl FnOnce() -> Option<app::News> + Send 
     });
 }
 
+/// Look up in the background which Twitch channels are live.
 pub fn check_channels(names: Vec<String>) {
     let main = BUS.get().0 as isize;
     std::thread::spawn(move || {
@@ -627,6 +627,7 @@ fn own_key(msg: &MSG) -> bool {
                     return true;
                 }
                 SLIDES.set(false);
+                push(Ev::RowSlid); // let go where this window didn't hear it
             }
             if let Some(from) = PRESSED.get().filter(|f| msg.wParam.0 & 1 != 0 && (p.x - f.x).abs().max((p.y - f.y).abs()) > 8) {
                 PRESSED.set(None);
@@ -650,6 +651,7 @@ fn own_key(msg: &MSG) -> bool {
         }
         WM_LBUTTONUP if msg.hwnd == list && SLIDES.take() => {
             let _ = unsafe { ReleaseCapture() };
+            push(Ev::RowSlid);
             true
         }
         WM_LBUTTONUP | WM_MBUTTONUP if msg.hwnd == list => {

@@ -558,13 +558,18 @@ fn save_all() {
     let mark = list.len() > 1 || list.iter().any(|h| frames::read_at(*h, |a| !a.name.is_empty()) == Some(true));
     let rows: Vec<Entry> = list.iter().filter_map(|h| frames::read_at(*h, |a| a.session(mark))).flatten().collect();
     if let Some(h) = list.first() {
-        frames::read_at(*h, |a| a.keep_session(rows));
+        frames::change(*h, |a| {
+            if a.store.unread("tabs.txt") {
+                a.last_tabs = a.store.load_tabs(); // they couldn't be brought back at the start: the empty tab offers them
+            }
+            a.keep_session(rows);
+        });
     }
 }
 
 impl App {
     pub fn holds(&self, id: u32) -> bool {
-        self.panel_id == id || self.tabs.iter().any(|t| t.id == id)
+        self.panel_id == id || self.engine.id == id || self.tabs.iter().any(|t| t.id == id)
     }
 
     pub fn has_page(&self, id: u32) -> bool {
@@ -681,6 +686,7 @@ impl App {
     fn receive(&mut self, c: Carried, at: usize) {
         let front = c.tabs.iter().max_by_key(|t| t.last_used).map_or(0, |t| t.id);
         let mut at = at.min(self.tabs.len());
+        let ids: Vec<u32> = c.tabs.iter().map(|t| t.id).collect();
         let near = |i: Option<usize>| i.and_then(|i| self.tabs.get(i)).map_or(0, |t| t.group);
         // dropped in the middle of a group: it belongs there
         let inside = Some(near(at.checked_sub(1))).filter(|g| *g != 0 && *g == near(Some(at)));
@@ -696,6 +702,7 @@ impl App {
         self.pair = c.pair.or(self.pair.take());
         self.applied.set(0); // the pages may have older options
         self.sync_pages();
+        ids.into_iter().for_each(|id| self.live_moved(id));
         self.tidy_tabs(front);
         self.active = usize::MAX;
         self.select_id(front);
@@ -944,8 +951,7 @@ impl App {
     }
 
     pub(super) fn keep_session(&self, rows: Vec<Entry>) {
-        if SAVED.with_borrow(|s| *s != rows) {
-            self.store.save_tabs(&rows);
+        if SAVED.with_borrow(|s| *s != rows) && self.store.save_tabs(&rows) {
             SAVED.set(rows);
         }
     }
@@ -1067,8 +1073,8 @@ impl App {
     }
 
     fn engine_process(&self) -> Option<u32> {
-        let panel = if let View::Live(p) = &self.panel { Some(p) } else { None };
-        self.tabs.iter().find_map(Tab::page).or(panel).map(Page::browser).filter(|p| *p != 0)
+        let hidden = |v| if let &View::Live(ref p) = v { Some(p) } else { None };
+        self.tabs.iter().find_map(Tab::page).or(hidden(&self.panel)).or(hidden(&self.engine.view)).map(Page::browser).filter(|p| *p != 0)
     }
 
     fn end_pages(&mut self) {
@@ -1079,6 +1085,7 @@ impl App {
         self.tabs.iter_mut().for_each(|t| drop(t.drop_page()));
         self.downs_died(None);
         self.close_panel();
+        self.engine_close();
         self.repaint();
     }
 
@@ -1101,6 +1108,7 @@ impl App {
             self.downs_died(Some(id));
         }
         self.jobs.clear();
+        self.engine_close();
         if self.store.private && self.on(Setting::PrivateBin) && frames::all().len() == 1 {
             self.bin_downs();
         }

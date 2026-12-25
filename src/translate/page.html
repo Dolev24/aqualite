@@ -1,31 +1,62 @@
 <!doctype html><meta charset="utf-8"><script src="engine.js"></script><script>
-// Firefox's translator in a hidden page of its own. `WORK` comes from `Page::translate`: key, text, and the folders of one or two languages.
-// The options are those of Firefox's translations-engine.worker.js, with less memory to work in, as a selection is short.
-(async () => {
-  const say = o => chrome.webview.postMessage('translated ' + JSON.stringify({ key: WORK.key, ...o }));
-  try {
-    const get = async f => { const r = await fetch(f); if (!r.ok) throw f; return new Uint8Array(await r.arrayBuffer()); };
-    const wasm = get('engine.wasm'), files = WORK.models.map(m => Promise.all(m.files.map(async f => [f, await get(m.dir + '/' + f)])));
-    const wasmBinary = (await wasm).buffer;
-    const b = await new Promise((done, bad) => {
+// Firefox's translator in a hidden page of its own. `work` gets a key, the folders of one or two languages, and texts. A text is a string, or a list
+// of the pieces of a sentence that stand in different places, such as a link in it. For such a list it answers with [which piece, words] in the new order.
+// The options are those of Firefox's translations-engine.worker.js, with less memory to work in, as the texts are short.
+const say = o => chrome.webview.postMessage('translated ' + JSON.stringify(o));
+const get = async f => { const r = await fetch(f); if (!r.ok) throw f; return new Uint8Array(await r.arrayBuffer()); };
+let b, service, dirs, models = [], last = Promise.resolve();
+const load = async want => {
+  const files = want.map(m => Promise.all(m.files.map(async f => [f, await get(m.dir + '/' + f)])));
+  if (!b) {
+    const wasmBinary = (await get('engine.wasm')).buffer;
+    b = await new Promise((done, bad) => {
       const m = loadBergamot({ INITIAL_MEMORY: 41943040, print() {}, onAbort: bad, onRuntimeInitialized: () => Promise.resolve().then(() => done(m)), wasmBinary });
     });
-    const models = [];
-    for (const [i, { dir }] of WORK.models.entries()) {
-      const f = Object.fromEntries(await files[i]), [from, to] = dir.split('_'), vocabs = new b.AlignedMemoryList();
-      const memory = (k, align) => { const m = new b.AlignedMemory(f[k].byteLength, align); m.getByteArrayView().set(f[k]); return m; };
-      for (const k of ['vocab', 'srcvocab', 'trgvocab']) if (f[k]) vocabs.push_back(memory(k, 64));
-      const how = { 'beam-size': 1, normalize: '1.0', 'word-penalty': 0, 'max-length-break': 128, 'mini-batch-words': 1024, workspace: 16, 'max-length-factor': '2.0', 'skip-cost': true,
-        'cpu-threads': 0, quiet: true, 'quiet-translation': true, 'gemm-precision': 'int8shiftAlphaAll', alignment: 'soft' };
-      models.push(new b.TranslationModel(from, to, Object.entries(how).map(o => o.join(': ')).join('\n') + '\n', memory('model', 256), memory('lex', 64), vocabs, null));
-    }
-    const texts = new b.VectorString(), options = new b.VectorResponseOptions(), service = new b.BlockingService({ cacheSize: 0 });
-    texts.push_back(WORK.text);
-    options.push_back({ qualityScores: false, alignment: false, html: false });
-    const out = models[1] ? service.translateViaPivoting(models[0], models[1], texts, options) : service.translate(models[0], texts, options);
-    say({ text: out.get(0).getTranslatedText() });
-  } catch (e) {
-    say({ bad: String(e) });
+    service = new b.BlockingService({ cacheSize: 0 });
   }
-})();
+  models.forEach(m => m.delete());
+  models = [];
+  for (const [i, { dir }] of want.entries()) {
+    const f = Object.fromEntries(await files[i]), [from, to] = dir.split('_'), vocabs = new b.AlignedMemoryList();
+    const memory = (k, align) => { const m = new b.AlignedMemory(f[k].byteLength, align); m.getByteArrayView().set(f[k]); return m; };
+    for (const k of ['vocab', 'srcvocab', 'trgvocab']) if (f[k]) vocabs.push_back(memory(k, 64));
+    const how = { 'beam-size': 1, normalize: '1.0', 'word-penalty': 0, 'max-length-break': 128, 'mini-batch-words': 1024, workspace: 16, 'max-length-factor': '2.0', 'skip-cost': true,
+      'cpu-threads': 0, quiet: true, 'quiet-translation': true, 'gemm-precision': 'int8shiftAlphaAll', alignment: 'soft' };
+    models.push(new b.TranslationModel(from, to, Object.entries(how).map(o => o.join(': ')).join('\n') + '\n', memory('model', 256), memory('lex', 64), vocabs, null));
+  }
+};
+const SIGNS = { '&': '&amp;', '<': '&lt;', '>': '&gt;' };
+const pack = t => typeof t == 'string' ? t : t.map((p, i) => `<b id="${i}">${p.replace(/[&<>]/g, c => SIGNS[c])}</b>`).join('');
+const plain = s => new DOMParser().parseFromString(s, 'text/html').body.textContent;
+const unpack = s => {
+  const out = [];
+  let in_ = 0;
+  for (const [all, id] of s.matchAll(/<b id="(\d+)">|<[^>]*>|[^<]+/g)) {
+    if (id) in_ = +id;
+    else if (all[0] != '<') out.push([in_, plain('<pre>.' + all).slice(1)]); // with a dot, or a line break at the start is lost
+  }
+  return out;
+};
+const one = async o => {
+  try {
+    const want = JSON.stringify(o.models);
+    if (dirs != want) {
+      dirs = null;
+      await load(o.models);
+      dirs = want;
+    }
+    const texts = new b.VectorString(), options = new b.VectorResponseOptions();
+    for (const t of o.texts) {
+      texts.push_back(pack(t));
+      options.push_back({ qualityScores: false, alignment: false, html: typeof t != 'string' });
+    }
+    const out = models[1] ? service.translateViaPivoting(models[0], models[1], texts, options) : service.translate(models[0], texts, options);
+    say({ key: o.key, texts: o.texts.map((t, i) => { const s = out.get(i).getTranslatedText(); return typeof t == 'string' ? s : unpack(s); }) });
+    [texts, options, out].forEach(v => v.delete());
+  } catch (e) {
+    say({ key: o.key, bad: String(e) });
+  }
+};
+const work = o => { last = last.then(() => one(o)); };
+if (window.WORK) work(WORK);
 </script>

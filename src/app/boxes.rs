@@ -3,7 +3,7 @@
 use super::{menus::Item, *};
 
 /// Containers there can be at once: the site list has a word for each, and more than these nobody tells apart.
-const MOST: usize = 9;
+pub(super) const MOST: usize = 9;
 /// "Always open in this container", by number.
 pub const WORDS: [&str; MOST + 1] = ["", "in1", "in2", "in3", "in4", "in5", "in6", "in7", "in8", "in9"];
 /// Its cookies go when its last tab closes. This one stands for a new one, the numbers after it are used.
@@ -48,6 +48,11 @@ pub fn profile_name(name: &str) -> Option<String> {
 thread_local! {
     /// The containers deleted in this run: the engine opens no page in a new one of the same name.
     static GONE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+/// Whether old cookies are still there under this number. `tidy` deletes those at the next start.
+pub(super) fn had_jar(dir: &Path, n: usize) -> bool {
+    GONE.with_borrow(|g| g.contains(&(n as u8))) || dir.join(format!("web/EBWebView/WV2Profile_box{n}")).exists()
 }
 
 impl App {
@@ -156,9 +161,12 @@ impl App {
     }
 
     fn make_jar(&mut self, name: &str) -> Option<u8> {
-        // not a number whose old cookies are still there: `tidy` deletes those at the next start
-        let old = |n: &usize| GONE.with_borrow(|g| g.contains(&(*n as u8))) || self.dir.join(format!("web/EBWebView/WV2Profile_box{n}")).exists();
-        let Some(n) = (1..=MOST).find(|n| !self.store.jars.iter().any(|e| e.url == n.to_string()) && !old(n)) else {
+        self.store.again("containers.txt");
+        if self.store.unread("containers.txt") {
+            store::not_saved(&self.store.path("containers.txt"));
+            return None; // it could get the number of one that is there
+        }
+        let Some(n) = (1..=MOST).find(|n| !self.store.jars.iter().any(|e| e.url == n.to_string()) && !had_jar(&self.dir, *n)) else {
             let what = if self.store.jars.len() < MOST { "Restart Aqualite first" } else { "Delete one first" };
             self.say(format!("There can be {MOST} separate logins. {what}."));
             return None;
@@ -169,6 +177,7 @@ impl App {
     }
 
     pub(super) fn rename_jar(&mut self, jar: u8, name: String) {
+        self.store.again("containers.txt");
         if let Some(e) = self.store.jars.iter_mut().find(|e| e.url == jar.to_string()) {
             e.title = name.trim().into();
         }
@@ -176,6 +185,7 @@ impl App {
     }
 
     pub(super) fn delete_jar(&mut self, jar: u8) {
+        self.store.again("containers.txt");
         GONE.with_borrow_mut(|g| g.push(jar));
         self.store.jars.retain(|e| e.url != jar.to_string());
         self.store.save("containers.txt", &self.store.jars);

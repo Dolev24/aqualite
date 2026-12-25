@@ -20,7 +20,7 @@ impl Translating {
 }
 
 impl App {
-    fn languages(&self) -> PathBuf {
+    pub(super) fn languages(&self) -> PathBuf {
         self.dir.join("translate")
     }
 
@@ -101,7 +101,7 @@ impl App {
     fn run_translation(&mut self) {
         let Some(t) = &self.translating else { return };
         let dir = self.languages();
-        let work = translate::work(&dir, &t.key(), &t.words, &t.from, &t.to);
+        let work = translate::work(&dir, &t.key(), json!([t.words.chars().take(5000).collect::<String>()]), &t.from, &t.to);
         self.translation_says("Translating...");
         translate::lay_out(&dir);
         self.panel_job(Job::Run(Box::new(move |p| p.translate(&dir, &work))));
@@ -115,7 +115,7 @@ impl App {
         if v["key"].as_str().is_some_and(|k| k != t.key()) {
             return;
         }
-        match v["text"].as_str() {
+        match v["texts"][0].as_str() {
             Some(text) => self.change_translation(json!({ "text": text })),
             None => self.translation_says("This could not be translated. Try again."),
         }

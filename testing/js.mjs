@@ -1,14 +1,38 @@
 // node js.mjs port address-start code   (code "type:words" types them as if with the keyboard, "right:x,y" is a right click, "move:x,y" puts the mouse there)
-const [port, part, code] = process.argv.slice(2);
-const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-const page = list.find(p => p.type == 'page' && p.url.startsWith(part));
-if (!page) { console.log('no page ' + part); process.exit(1); }
-const s = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise(r => s.onopen = r);
-s.onmessage = m => { const d = JSON.parse(m.data); if (d.id == 1) { console.log(JSON.stringify(d.result?.result?.value ?? d.result)); process.exit(); } };
-const typed = code.startsWith('type:') && code.slice(5);
-const [x, y] = /^(right|move):/.test(code) ? code.split(':')[1].split(',').map(Number) : [];
-if (y && code[0] == 'm') s.send(JSON.stringify({ id: 1, method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x, y } }));
-else if (y) for (const type of ['mousePressed', 'mouseReleased']) s.send(JSON.stringify({ id: type == 'mousePressed' ? 0 : 1, method: 'Input.dispatchMouseEvent', params: { type, x, y, button: 'right', clickCount: 1 } }));
-else s.send(JSON.stringify(typed ? { id: 1, method: 'Input.insertText', params: { text: typed } }
-  : { id: 1, method: 'Runtime.evaluate', params: { expression: code, userGesture: true, awaitPromise: true, returnByValue: true } }));
+// node js.mjs port   takes [address-start, code] on each line and keeps the connection to the page open
+import { createInterface } from 'node:readline';
+const [port, only, once] = process.argv.slice(2);
+const open = new Map(); // connections, by the start of the address
+
+async function connect(part) {
+  const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+  const page = list.find(p => p.type == 'page' && p.url.startsWith(part));
+  if (!page) return;
+  const s = new WebSocket(page.webSocketDebuggerUrl);
+  s.onclose = () => { open.delete(part); s.answer?.(); };
+  await new Promise(r => s.onopen = s.onerror = r);
+  s.onmessage = m => { const d = JSON.parse(m.data); if (d.id == s.last) s.answer(d.result); };
+  open.set(part, s);
+  return s;
+}
+
+async function run(part, code) {
+  const s = open.get(part) ?? await connect(part);
+  if (!s) return 'no page ' + part;
+  const got = new Promise(r => s.answer = r);
+  const send = (method, params) => s.send(JSON.stringify({ id: s.last = (s.last ?? 0) + 1, method, params }));
+  const [x, y] = /^(right|move):/.test(code) ? code.split(':')[1].split(',').map(Number) : [];
+  if (y && code[0] == 'm') send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  else if (y) for (const type of ['mousePressed', 'mouseReleased']) send('Input.dispatchMouseEvent', { type, x, y, button: 'right', clickCount: 1 });
+  else if (code.startsWith('type:')) send('Input.insertText', { text: code.slice(5) });
+  else send('Runtime.evaluate', { expression: code, userGesture: true, awaitPromise: true, returnByValue: true });
+  const result = await got;
+  return JSON.stringify(result?.result?.value ?? result);
+}
+
+if (only !== undefined) {
+  const said = await run(only, once);
+  console.log(said);
+  process.exit(+!!said?.startsWith('no page '));
+}
+for await (const line of createInterface({ input: process.stdin })) console.log(await run(...JSON.parse(line)).catch(e => 'no page: ' + e.message));

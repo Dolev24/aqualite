@@ -1,6 +1,6 @@
 //! Bookmarks, history and address parsing. Plain text files, one `url<TAB>title` per line.
 use crate::{ext::Installed, frames::changed, settings::{ENGINES, KEEP_DAYS, KEEP_NONE, OWN_ENGINE, Setting, Settings}};
-use std::{collections::{BTreeMap, HashMap, HashSet}, fs, io::Write, path::{Path, PathBuf}, rc::Rc};
+use std::{cell::RefCell, collections::{BTreeMap, HashMap, HashSet}, fs, io::{self, Write}, path::{Path, PathBuf}, rc::Rc, time::Duration};
 
 const HISTORY_MAX: usize = 5000;
 /// Pages can make their address and title as long as they like. In bytes, and in letters.
@@ -76,11 +76,11 @@ pub struct Store {
     pub extensions: Vec<Installed>,
     /// What the user wrote about a bookmark: notes and tags, by address.
     pub tags: BTreeMap<String, String>,
-    /// Searches the user added. The short word for each is its place.
     /// Containers: `url` is the number, `title` the name.
     pub jars: Vec<Entry>,
     /// Pages the user wants to hear about when they change: `place` is a number for their words.
     pub followed: Vec<Entry>,
+    /// Searches the user added. The short word for each is its place.
     pub engines: Vec<Entry>,
     pub settings: Settings,
     /// Settings that are words: "home" and "search" are addresses, "downloads" is a folder, "seen" the version that ran last.
@@ -120,7 +120,64 @@ fn all_shallow(mut list: Vec<Entry>) -> Vec<Entry> {
 pub fn write_file(file: &std::path::Path, text: &str) -> bool {
     let mut tmp = file.as_os_str().to_owned();
     tmp.push(".tmp");
-    fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, file)).is_ok()
+    patiently(|| fs::write(&tmp, text)).and_then(|_| patiently(|| fs::rename(&tmp, file))).is_ok()
+}
+
+thread_local! {
+    /// Files of the user's that are there but couldn't be read the last time, so what is in memory lacks what is in them.
+    static UNREAD: RefCell<HashSet<PathBuf>> = RefCell::default();
+    /// Those the user heard about, until they can be saved again.
+    static TOLD: RefCell<HashSet<PathBuf>> = RefCell::default();
+}
+
+/// Another program, such as one that makes backups, can hold a file for a moment.
+fn patiently<T>(f: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    for wait in [20, 50, 100] {
+        match f() {
+            // no access, in use, locked
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => std::thread::sleep(Duration::from_millis(wait)),
+            done => return done,
+        }
+    }
+    f()
+}
+
+/// What is in a file of the user's; nothing when there is none yet. `None`: it can't be read now,
+/// and `save_file` leaves it alone until it could be.
+pub fn read_file(file: &Path) -> Option<String> {
+    let text = match patiently(|| fs::read(file)) {
+        Ok(b) => Some(String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(String::new()),
+        Err(_) => None,
+    };
+    UNREAD.with_borrow_mut(|u| if text.is_some() { u.remove(file) } else { u.insert(file.into()) });
+    text
+}
+
+pub fn unread(file: &Path) -> bool {
+    UNREAD.with_borrow(|u| u.contains(file))
+}
+
+/// Save a file of the user's. When that isn't possible they hear it, once until it works again.
+pub fn save_file(file: &Path, text: &str) -> bool {
+    let ok = !unread(file) && write_file(file, text);
+    if ok {
+        TOLD.with_borrow_mut(|t| t.remove(file));
+    } else {
+        not_saved(file);
+    }
+    ok
+}
+
+pub fn not_saved(file: &Path) {
+    if TOLD.with_borrow_mut(|t| t.insert(file.into())) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        crate::ask::tell(if unread(file) {
+            format!("Something could not be saved. Aqualite can't read {name} right now, so it left that file as it is. Another program may be using it. Try again in a moment.")
+        } else {
+            format!("Something could not be saved. Aqualite can't write {name}. The disk may be full, or another program may be using the file.")
+        });
+    }
 }
 
 fn line(e: &Entry) -> String {
@@ -130,7 +187,7 @@ fn line(e: &Entry) -> String {
     format!("{}\t{}{time}{place}\n", clean(&e.url), clean(&e.title))
 }
 
-fn parse(text: &str) -> Vec<Entry> {
+pub fn parse(text: &str) -> Vec<Entry> {
     text.lines()
         .filter_map(|l| l.split_once('\t'))
         .map(|(u, t)| {
@@ -158,12 +215,11 @@ pub fn always_private(dir: &Path) -> bool {
 
 impl Store {
     pub fn load(dir: PathBuf, private: bool) -> Self {
-        let read = |f: &str| parse(&String::from_utf8_lossy(&fs::read(dir.join(f)).unwrap_or_default()));
+        let read = |f: &str| parse(&read_file(&dir.join(f)).unwrap_or_default());
         let (bookmarks, history) = (all_shallow(read("bookmarks.txt")), read("history.txt"));
         let jars = if private { vec![] } else { read("containers.txt") };
         let followed = if private { vec![] } else { read("follow.txt") };
         let (extensions, engines) = (read_extensions(read("extensions.txt")), read("engines.txt"));
-        crate::commands::set_own(&read("keys.txt").into_iter().map(|e| (e.url, e.title)).collect::<Vec<_>>());
         let mut s = Self { settings: Settings::default(), texts: Texts::new(), private, dir, bookmarks, history, extensions, engines, tags: BTreeMap::new(), followed, jars };
         s.reload("tags.txt");
         s.read_settings();
@@ -175,6 +231,7 @@ impl Store {
         if self.private {
             return;
         }
+        self.again("history.txt");
         let before = self.history.len();
         let days = KEEP_DAYS.get(self.settings.get(Setting::Keep)).copied().unwrap_or(0);
         if days > 0 {
@@ -203,8 +260,45 @@ impl Store {
         self.save("tags.txt", &rows);
     }
 
+    /// `None`: it can't be read now.
+    pub fn look(&self, name: &str) -> Option<Vec<Entry>> {
+        read_file(&self.dir.join(name)).map(|t| parse(&t))
+    }
+
     pub fn read(&self, name: &str) -> Vec<Entry> {
-        parse(&String::from_utf8_lossy(&fs::read(self.dir.join(name)).unwrap_or_default()))
+        self.look(name).unwrap_or_default()
+    }
+
+    /// Whether what is in memory lacks what is in this file.
+    pub fn unread(&self, name: &str) -> bool {
+        unread(&self.dir.join(name))
+    }
+
+    /// Before a change to something that is only read at the start: if that failed, read it now.
+    pub fn again(&mut self, name: &str) {
+        if self.unread(name) {
+            self.reload(name);
+        }
+    }
+
+    /// Before a list that only grows is saved: when its file couldn't be read at the start, what is in there comes first.
+    pub fn late(&self, name: &str, list: &mut Vec<Entry>) {
+        if self.unread(name) {
+            list.splice(0..0, self.read(name));
+        }
+    }
+
+    /// Change a file that another window may have changed too. Hands back the old rows and the new ones,
+    /// or nothing when it can't be read: then it stays as it is.
+    pub fn change(&self, name: &str, f: impl FnOnce(&mut Vec<Entry>)) -> Option<(Vec<Entry>, Vec<Entry>)> {
+        let Some(old) = self.look(name) else {
+            not_saved(&self.dir.join(name));
+            return None;
+        };
+        let mut new = old.clone();
+        f(&mut new);
+        self.save(name, &new);
+        Some((old, new))
     }
 
     fn read_settings(&mut self) {
@@ -248,6 +342,7 @@ impl Store {
 
     /// Put other settings in place, or the ones Aqualite comes with. Hands back what it was, for undoing.
     pub fn swap_settings(&mut self, to: Option<(Settings, Texts)>) -> (Settings, Texts) {
+        self.again("settings.txt");
         let (settings, texts) = to.unwrap_or_default();
         let old = (std::mem::replace(&mut self.settings, settings), std::mem::replace(&mut self.texts, texts));
         self.save_settings();
@@ -264,23 +359,32 @@ impl Store {
         }
     }
 
-    pub fn save(&self, name: &str, items: &[Entry]) {
-        write_file(&self.dir.join(name), &items.iter().map(line).collect::<String>());
-        changed(name);
+    /// False when that wasn't possible; the user knows it then.
+    pub fn save(&self, name: &str, items: &[Entry]) -> bool {
+        let ok = save_file(&self.dir.join(name), &items.iter().map(line).collect::<String>());
+        if ok {
+            changed(name);
+        }
+        ok
     }
 
-    /// Another window wrote this file.
+    /// Another window wrote this file. What is in memory stays when it can't be read.
     pub fn reload(&mut self, name: &str) {
+        if name == "settings.txt" {
+            return self.read_settings();
+        }
+        if !["bookmarks.txt", "history.txt", "tags.txt", "engines.txt", "containers.txt", "follow.txt", "extensions.txt"].contains(&name) {
+            return;
+        }
+        let Some(rows) = self.look(name) else { return };
         match name {
-            "settings.txt" => self.read_settings(),
-            "bookmarks.txt" => self.bookmarks = all_shallow(self.read(name)),
-            "history.txt" => self.history = self.read(name),
-            "tags.txt" => self.tags = self.read(name).into_iter().map(|e| (e.url, e.title)).collect(),
-            "engines.txt" => self.engines = self.read(name),
-            "containers.txt" => self.jars = self.read(name),
-            "follow.txt" => self.followed = self.read(name),
-            "extensions.txt" => self.extensions = read_extensions(self.read(name)),
-            _ => {}
+            "bookmarks.txt" => self.bookmarks = all_shallow(rows),
+            "history.txt" => self.history = rows,
+            "tags.txt" => self.tags = rows.into_iter().map(|e| (e.url, e.title)).collect(),
+            "engines.txt" => self.engines = rows,
+            "containers.txt" => self.jars = rows,
+            "follow.txt" => self.followed = rows,
+            _ => self.extensions = read_extensions(rows),
         }
     }
 
@@ -298,10 +402,8 @@ impl Store {
     }
 
     /// The tabs to bring back next time. The one that was in front has a time.
-    pub fn save_tabs(&self, tabs: &[Entry]) {
-        if !self.private {
-            self.save("tabs.txt", tabs);
-        }
+    pub fn save_tabs(&self, tabs: &[Entry]) -> bool {
+        self.private || self.save("tabs.txt", tabs)
     }
 
     pub fn load_tabs(&self) -> Vec<Entry> {
@@ -312,14 +414,16 @@ impl Store {
         self.bookmarks.iter().any(|b| b.url == url)
     }
 
-    /// Change the bookmarks. Reads them again first, because another window has its own copy. Hands back the old list.
-    pub fn change_bookmarks(&mut self, f: impl FnOnce(&mut Vec<Entry>)) -> Vec<Entry> {
-        let old = all_shallow(self.read("bookmarks.txt"));
-        self.bookmarks = old.clone();
-        f(&mut self.bookmarks);
-        self.bookmarks = all_shallow(std::mem::take(&mut self.bookmarks));
-        self.save("bookmarks.txt", &self.bookmarks);
-        old
+    /// Change the bookmarks. Reads them again first, because another window has its own copy. Hands back the old list,
+    /// or nothing when they can't be read: then they stay as they are.
+    pub fn change_bookmarks(&mut self, f: impl FnOnce(&mut Vec<Entry>)) -> Option<Vec<Entry>> {
+        let (old, new) = self.change("bookmarks.txt", |list| {
+            *list = all_shallow(std::mem::take(list));
+            f(list);
+            *list = all_shallow(std::mem::take(list));
+        })?;
+        self.bookmarks = new;
+        Some(old)
     }
 
     /// Swap a bookmark with its neighbour in the same folder: -1 is up, 1 is down.
@@ -351,7 +455,7 @@ impl Store {
     }
 
     /// By name, leaving other folders alone. Hands back the old list.
-    pub fn sort_bookmarks(&mut self, folder: &str) -> Vec<Entry> {
+    pub fn sort_bookmarks(&mut self, folder: &str) -> Option<Vec<Entry>> {
         self.change_bookmarks(|list| {
             let mut these: Vec<Entry> = list.iter().filter(|b| b.place == folder).cloned().collect();
             these.sort_by_key(|b| b.title.to_lowercase());
@@ -361,7 +465,7 @@ impl Store {
     }
 
     /// Put a page in a folder, or in the bar when that has no name. A page has one place.
-    pub fn bookmark(&mut self, url: &str, title: &str, folder: &str) -> Vec<Entry> {
+    pub fn bookmark(&mut self, url: &str, title: &str, folder: &str) -> Option<Vec<Entry>> {
         self.change_bookmarks(|list| {
             let old = list.iter().position(|b| b.url == url);
             if old.is_some_and(|i| list[i].place == folder) {
@@ -373,7 +477,7 @@ impl Store {
         })
     }
 
-    pub fn remove_bookmark(&mut self, url: &str) -> Vec<Entry> {
+    pub fn remove_bookmark(&mut self, url: &str) -> Option<Vec<Entry>> {
         self.change_bookmarks(|list| list.retain(|b| b.url != url))
     }
 
@@ -397,25 +501,25 @@ impl Store {
     }
 
     /// Leave one of each page: "http" or "https", "www" and a slash at the end make no difference. Hands back the old list.
-    pub fn remove_doubles(&mut self) -> Vec<Entry> {
+    pub fn remove_doubles(&mut self) -> Option<Vec<Entry>> {
         self.change_bookmarks(|list| {
             let mut seen = HashSet::new();
             list.retain(|b| seen.insert(b.url.split_once("://").map_or(&*b.url, |x| x.1).trim_start_matches("www.").trim_end_matches('/').to_string()));
         })
     }
 
-    /// Add the bookmarks from another browser's `Bookmarks` file or an exported HTML file. Returns how many were new.
-    pub fn import(&mut self, file: &Path) -> Option<usize> {
+    /// Add the bookmarks from another browser's `Bookmarks` file or an exported HTML file. Hands back the old list,
+    /// which is nothing when ours can't be read. `None`: there are no bookmarks in that file.
+    pub fn import(&mut self, file: &Path) -> Option<Option<Vec<Entry>>> {
         let data = fs::read(file).ok()?;
         let found = match serde_json::from_slice(&data) {
             Ok(json) => from_json(&json),
             Err(_) => from_html(&String::from_utf8_lossy(&data))?,
         };
-        let before = self.change_bookmarks(|list| {
+        Some(self.change_bookmarks(|list| {
             let mut known: HashSet<String> = list.iter().map(|b| b.url.clone()).collect();
             list.extend(found.into_iter().filter(|e| ["http://", "https://", "javascript:"].iter().any(|p| e.url.starts_with(p)) && known.insert(e.url.clone())));
-        });
-        Some(self.bookmarks.len() - before.len())
+        }))
     }
 
     /// The file every browser can read.
@@ -434,8 +538,9 @@ impl Store {
 
     /// One page for each of the sites visited most.
     pub fn most_visited(&self, max: usize) -> Vec<&Entry> {
+        let marks: HashSet<&str> = self.bookmarks.iter().map(|b| b.url.as_str()).collect();
         let mut sites: HashMap<&str, (usize, &Entry)> = HashMap::new();
-        for e in self.history.iter().filter(|e| !self.is_bookmarked(&e.url)) {
+        for e in self.history.iter().filter(|e| !marks.contains(e.url.as_str())) {
             let s = sites.entry(host(&e.url)).or_insert((0, e));
             s.0 += 1;
             // the front page stands for its site, else the last page there
@@ -454,8 +559,9 @@ impl Store {
             return None;
         }
         let e = Entry { time, ..Entry::new(url, title.chars().take(TITLE_MAX).collect::<String>()) };
-        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("history.txt")) {
-            let _ = f.write_all(line(&e).as_bytes());
+        let file = self.dir.join("history.txt");
+        if patiently(|| fs::OpenOptions::new().create(true).append(true).open(&file)).and_then(|mut f| f.write_all(line(&e).as_bytes())).is_err() {
+            not_saved(&file);
         }
         self.history.push(e.clone());
         if self.history.len() > HISTORY_MAX * 2 {
@@ -464,13 +570,11 @@ impl Store {
         Some(e)
     }
 
-    /// Change the history file, which another window may have added to. Hands back the old list.
-    pub fn change_history(&mut self, f: impl FnOnce(&mut Vec<Entry>)) -> Vec<Entry> {
-        let old = self.read("history.txt");
-        self.history = old.clone();
-        f(&mut self.history);
-        self.save("history.txt", &self.history);
-        old
+    /// Change the history file, which another window may have added to. Hands back the old list, or nothing when it can't be read.
+    pub fn change_history(&mut self, f: impl FnOnce(&mut Vec<Entry>)) -> Option<Vec<Entry>> {
+        let (old, new) = self.change("history.txt", f)?;
+        self.history = new;
+        Some(old)
     }
 
     /// The full address of a site the user knows, and how often they went there. 0 when it must not load by itself.
@@ -662,9 +766,72 @@ pub fn search(t: &str, engine: &str) -> String {
     q + after
 }
 
+/// Holds a file as another program could: nobody can read it, but another one can take its place.
+#[cfg(test)]
+pub fn held(file: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new().read(true).share_mode(4).open(file).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_that_cannot_be_read() {
+        let dir = std::env::temp_dir().join(format!("aqualite-held-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let old = "https://old.com/\told\t5\n";
+        let files = ["bookmarks.txt", "history.txt", "notes.txt", "tags.txt", "containers.txt", "closed.txt"];
+        files.iter().for_each(|f| fs::write(dir.join(f), old).unwrap());
+        let now = |f: &str| fs::read_to_string(dir.join(f)).unwrap();
+        let mut s = Store::load(dir.clone(), false);
+        let all: Vec<_> = files.iter().map(|f| held(&dir.join(f))).collect();
+        assert!(s.bookmark("https://new.com/", "new", "").is_none() && s.change_history(|l| l.clear()).is_none() && s.change("notes.txt", |l| l.clear()).is_none());
+        s.set_tag("https://new.com/", "x");
+        assert_eq!((s.bookmarks.len(), s.history.len()), (1, 1)); // what is in memory stays
+        let mut late = Store::load(dir.clone(), false); // and one that never saw them
+        assert!(late.jars.is_empty() && late.unread("containers.txt") && !late.save("containers.txt", &[Entry::new("1", "x")]));
+        let mut closed = late.read("closed.txt");
+        closed.push(Entry::new("https://new.com/", "new"));
+        drop(all);
+        files.iter().for_each(|f| assert_eq!(now(f), old, "{f}"));
+        // it goes on as soon as they can be read
+        late.again("containers.txt");
+        late.late("closed.txt", &mut closed);
+        assert_eq!((late.jars.len(), closed.len(), closed[0].url.as_str()), (1, 2, "https://old.com/"));
+        assert_eq!(s.bookmark("https://new.com/", "new", "").map(|old| old.len()), Some(1));
+        assert_eq!(now("bookmarks.txt"), format!("{old}https://new.com/\tnew\n"));
+        // one that isn't there yet is no trouble
+        assert!(s.look("engines.txt").is_some_and(|l| l.is_empty()) && !s.unread("engines.txt"));
+        // the settings in memory are the ones Aqualite comes with, so they must not be written either
+        s.set(Setting::Engine, 2);
+        let hold = held(&dir.join("settings.txt"));
+        let mut late = Store::load(dir.clone(), false);
+        late.set(Setting::Bar, 0);
+        late.swap_settings(None);
+        drop(hold);
+        assert!(now("settings.txt").contains("engine\t2"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_user_hears_what_is_not_saved() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("aqualite-full-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut s = Store::load(dir.clone(), false);
+        s.bookmark("https://a.com/", "a", "");
+        // others may read it, but nobody can put another in its place
+        let hold = fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("bookmarks.txt")).unwrap();
+        s.bookmark("https://b.com/", "b", "");
+        s.bookmark("https://c.com/", "c", "");
+        assert_eq!((crate::ask::waiting(), fs::read_to_string(dir.join("bookmarks.txt")).unwrap().lines().count()), (1, 1));
+        drop(hold);
+        assert!(s.save("bookmarks.txt", &s.bookmarks) && TOLD.with_borrow(HashSet::is_empty));
+        assert!(!save_file(&dir.join("missing").join("x.txt"), ""));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn known_sites() {
@@ -791,7 +958,7 @@ mod tests {
         fs::write(dir.join("other"), r#"{"roots":{"bookmark_bar":{"type":"folder","children":[{"type":"url","name":"One","url":"https://one.com/"},
             {"type":"folder","name":"News","children":[{"type":"url","name":"Two","url":"https://two.com/"},{"type":"url","name":"js","url":"javascript:1"}]}]},
             "other":{"children":[{"type":"url","name":"again","url":"https://one.com/"}]}}}"#).unwrap();
-        assert_eq!(s.import(&dir.join("other")), Some(3));
+        assert_eq!(s.import(&dir.join("other")), Some(Some(vec![])));
         assert_eq!(s.bookmarks, [Entry::new("https://one.com/", "One"), Entry { place: "News".into(), ..Entry::new("https://two.com/", "Two") }, Entry { place: "News".into(), ..Entry::new("javascript:1", "js") }]);
         s.remove_bookmark("javascript:1");
         s.bookmark("http://www.two.com", "2", "News / Tech / Old");
@@ -806,7 +973,7 @@ mod tests {
         fs::write(dir.join("out.html"), s.export()).unwrap();
         let all = s.bookmarks.clone();
         s.change_bookmarks(|b| b.clear());
-        assert_eq!(s.import(&dir.join("out.html")), Some(3));
+        assert_eq!(s.import(&dir.join("out.html")), Some(Some(vec![])));
         assert_eq!(s.bookmarks, all);
         assert_eq!(s.import(&dir.join("missing")), None);
         for u in ["https://one.com/", "https://two.com/", "https://later.com/?a=1&b=2"] {

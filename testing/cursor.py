@@ -73,13 +73,14 @@ def window_cursor(hit=1, h=None, menu=None):
     return mine, i.x, i.y
 
 
+keep_node()
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Pages)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 with open(os.path.join(out, 'settings.txt'), 'w') as f:
     f.write('restore\t0\nhttps\t0\nupdate\t0\nahead\t0\n')
 p = start(f'http://127.0.0.1:{server.server_port}/')
 for _ in range(60):
-    if js('http', 'document.readyState') == '"complete"':
+    if js('http', 'location.href+document.readyState').endswith('/complete"'):  # the blank page before it is complete too
         break
     time.sleep(.15)
 at = tops()
@@ -102,7 +103,7 @@ stop(p)
 choose(1)
 p = start(f'http://127.0.0.1:{server.server_port}/')
 for _ in range(60):
-    if js('http', 'document.readyState') == '"complete"':
+    if js('http', 'location.href+document.readyState').endswith('/complete"'):  # the blank page before it is complete too
         break
     time.sleep(.15)
 for name, want in WANT.items():

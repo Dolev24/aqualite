@@ -32,16 +32,16 @@ def command(words):
     u.SendMessageW(edit, 0xB1, 0, -1)
     for c in '> ' + words:
         u.PostMessageW(edit, 0x102, ord(c), 0)
-    time.sleep(.5)
+    rest()
     key(13, edit)
-    time.sleep(.6)
+    rest()
 
 
 def look_for(words):
     e = [c for c in children(name='Edit') if u.IsWindowVisible(C.c_void_p(c))][-1]
     b = C.create_unicode_buffer(words)
     u.SendMessageW(e, 0xC, 0, C.addressof(b))
-    time.sleep(.5)
+    rest()
     return [c for c in children(name='ListBox') if u.IsWindowVisible(C.c_void_p(c))][0]
 
 
@@ -76,7 +76,7 @@ def choose(arrow):
 def card(name='#32770'):
     for _ in range(50):
         if dialogs(name):
-            time.sleep(.3)
+            rest()
             return dialogs(name)[0]
         time.sleep(.1)
     raise AssertionError('no ' + name)
@@ -90,7 +90,7 @@ def put(d, words):
     b = C.create_unicode_buffer(words)
     u.SendMessageW(item(d, EDIT), 0xC, 0, C.addressof(b))
     u.PostMessageW(d, 0x111, 0x300 << 16 | EDIT, item(d, EDIT))
-    time.sleep(.4)
+    rest()
 
 
 def colour(x, y):
@@ -111,7 +111,7 @@ def alpha():
 # what older versions kept means the same, and costs nothing
 write(theme=13, accent=9)
 p = start()
-time.sleep(2)
+rest()
 assert alpha() == 255, alpha()
 command('Settings')
 shot(os.path.join(out, 'before.png'))
@@ -130,7 +130,7 @@ assert 'owncolour' not in kept()
 u.PostMessageW(d, 0x201, 1, 120 << 16 | 250)
 u.PostMessageW(d, 0x200, 1, 130 << 16 | 300)
 u.PostMessageW(d, 0x202, 0, 130 << 16 | 300)
-time.sleep(.5)
+rest()
 picked = text(item(d, EDIT))
 shot(os.path.join(out, 'card-picked.png'), d)
 assert picked != '#1d2b53' and len(picked) == 7, picked
@@ -146,7 +146,7 @@ find('background colour')
 d = card()
 put(d, '1D2B53')
 key(13, item(d, EDIT))
-time.sleep(.8)
+rest()
 assert kept()['owncolour'] == '#1d2b53' and colour(*BAR) == '#1d2b53', kept()
 shot(os.path.join(out, 'blue.png'))
 
@@ -155,19 +155,19 @@ find('accent', 'Your own')
 d = card()
 put(d, '#ffb040')
 key(13, item(d, EDIT))
-time.sleep(.6)
+rest()
 assert kept()['ownaccent'] == '#ffb040' and kept()['accent'] == '10', kept()
 
 # another theme takes the place of the colours, and Undo brings them back
 find('theme colours of the window', 'Dark')
-time.sleep(.8)
+rest()
 assert kept()['theme'] == '0' and not kept().get('owncolour') and kept()['ownaccent'] == '#ffb040', kept()
 u.PostMessageW(next(c for c in children() if 'made way' in text(c)), 0xF5, 0, 0)
-time.sleep(.8)
+rest()
 assert kept()['theme'] == '13' and kept()['owncolour'] == '#1d2b53' and colour(*BAR) == '#1d2b53', kept()
 command('Settings')
 find('takes reset')
-time.sleep(.6)
+rest()
 assert not kept().get('owncolour') and colour(*BAR) == was, kept()
 shot(os.path.join(out, 'reset.png'))
 assert stop(p) == 0
@@ -175,7 +175,7 @@ assert stop(p) == 0
 # how solid the window is
 write(theme=0, opacity=4, corners=2, owncolour='#f4e8d0', owntabs='#c06030', owntext='#402010')
 p = start()
-time.sleep(2)
+rest()
 assert alpha() == 204, alpha()
 shot(os.path.join(out, 'home-sand.png'))
 command('Settings')
@@ -185,10 +185,10 @@ assert alpha() == 185, alpha()
 command('See-through window')
 assert alpha() == 204, alpha()
 command('Full screen')
-time.sleep(.5)
+rest()
 assert alpha() == 255, alpha()
 u.PostMessageW(win(), 0x100, 0x7A, 0)
-time.sleep(.8)
+rest()
 assert alpha() == 204, alpha()
 
 # the slider follows the mouse and the arrow keys, and what is chosen says so
@@ -199,14 +199,17 @@ at = lambda x: (r.top + r.bottom) // 2 << 16 | x
 seen = []
 for msg, x in ((0x201, r.right - 74), (0x200, (r.left + r.right) // 2), (0x200, r.left)):
     u.PostMessageW(l, msg, 1, at(x))
-    time.sleep(.3)
+    rest()
     seen.append(alpha())
+time.sleep(.5)
+assert kept()['opacity'] == '4', kept()['opacity']  # saved when the mouse lets go
 u.PostMessageW(l, 0x202, 0, at(r.left))
 u.PostMessageW(l, 0x200, 0, at(r.right - 74))  # not held any more
 time.sleep(.3)
+assert kept()['opacity'] == '8', kept()['opacity']
 assert seen[0] == 255 and seen[2] == alpha() == 127 <= seen[1] < 255, (seen, alpha())
 key(0x27, l)
-time.sleep(.3)
+rest()
 assert alpha() == 153 and kept()['opacity'] == '7', (alpha(), kept()['opacity'])
 assert [t for t, _ in rows(look_for('corners')) if t.endswith('chosen')] == ['Square corners, Corners, chosen']
 assert stop(p) == 0
@@ -215,7 +218,7 @@ assert stop(p) == 0
 themes = lambda: [l.rstrip('\n').split('\t') for l in open(os.path.join(out, 'themes.txt'), encoding='utf8')]
 write(theme=3, opacity=2, corners=1, owncolour='#1d2b53', owntext='#ffffff')
 p = start()
-time.sleep(2)
+rest()
 command('Settings')
 
 
@@ -223,7 +226,7 @@ def name_it(name):
     d = card()
     put(d, name)
     key(13, item(d, EDIT))
-    time.sleep(.6)
+    rest()
 
 
 find('save this look')
@@ -233,10 +236,10 @@ assert themes() == [['Night \u05dc\u05d9\u05dc\u05d4', LOOK]], themes()
 chosen = lambda: [t for t, _ in rows(look_for('theme colours of the window')) if t.endswith('chosen')]
 assert chosen() == ['Night \u05dc\u05d9\u05dc\u05d4, Your theme, chosen'], chosen()
 find('theme colours of the window', 'Mint')
-time.sleep(.6)
+rest()
 assert kept()['theme'] == '9' and not kept().get('owncolour') and colour(*BAR) != '#1d2b53', kept()
 find('saved', 'Night')
-time.sleep(.6)
+rest()
 now = kept()
 assert (now['theme'], now['opacity'], now['corners'], now['owncolour'], now['owntext']) == ('3', '2', '1', '#1d2b53', '#ffffff'), now
 assert colour(*BAR) == '#1d2b53' and alpha() == 229, (colour(*BAR), alpha())
@@ -247,10 +250,10 @@ shot(os.path.join(out, 'saved.png'))
 find('background colour')
 name_it('#402020')
 find('saved', 'Night')
-time.sleep(.6)
+rest()
 assert kept()['owncolour'] == '#1d2b53'
 u.PostMessageW(next(c for c in children() if 'made way' in text(c)), 0xF5, 0, 0)
-time.sleep(.8)
+rest()
 assert kept()['owncolour'] == '#402020', kept()
 
 # the same name again changes it, whatever the capitals
@@ -258,7 +261,7 @@ find('save this look')
 name_it('NIGHT \u05dc\u05d9\u05dc\u05d4')
 assert len(themes()) == 1 and '#402020' in themes()[0][1], themes()
 find('theme colours of the window', 'Dark')
-time.sleep(.6)
+rest()
 find('save this look')
 name_it('Plain')
 
@@ -281,10 +284,10 @@ menu_of('Plain', 1)
 name_it('Day')
 assert [t[0] for t in themes()] == ['Night \u05dc\u05d9\u05dc\u05d4', 'Day'], themes()
 menu_of('Night', 3)
-time.sleep(.6)
+rest()
 assert [t[0] for t in themes()] == ['Day'], themes()
 u.PostMessageW(next(c for c in children() if 'Removed' in text(c)), 0xF5, 0, 0)
-time.sleep(.6)
+rest()
 assert len(themes()) == 2, themes()
 assert stop(p) == 0
 
@@ -292,21 +295,21 @@ assert stop(p) == 0
 Image.new('RGB', (64, 64), '#ff0000').save(os.path.join(out, 'red.png'))
 write(theme=0, backdrop=os.path.join(out, 'red.png'), picture=1)
 p = start()
-time.sleep(2)
+rest()
 faint = int(colour(100, 600)[1:3], 16)
 command('New window')
-time.sleep(1.5)
+rest()
 both = windows()
 assert len(both) == 2, both
 command('Settings')
 find('strength picture')
 choose(0x26)  # "Full"
-time.sleep(.6)
+rest()
 find('background colour')
 d = card()
 put(d, '#1d2b53')
 key(13, item(d, EDIT))
-time.sleep(1)
+rest()
 seen = []
 for window.at in both:
     seen.append((colour(*BAR), alpha()))
@@ -324,7 +327,7 @@ window.at = None
 write(theme=0, owncolour='#1d2b53')
 window.kind = 'private '
 p = start('--private')
-time.sleep(2)
+rest()
 assert colour(*BAR) == '#1d2b53' and colour(600, 20) == '#2a1f42', (colour(*BAR), colour(600, 20))
 shot(os.path.join(out, 'private.png'))
 assert stop(p) == 0

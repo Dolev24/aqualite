@@ -2,7 +2,7 @@
 All parts run at once, each with its own data folder. Name one to run only that. The first run downloads the filter lists."""
 import http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
 
-PARTS = ['names', 'closed tab', 'deep folders', 'windows', 'languages']
+PARTS = ['names', 'closed tab', 'deep folders', 'windows', 'languages', 'reloads']
 ADS = ['adsbox-square', 'adsbox970x90', 'adsbox990x90']
 
 
@@ -12,6 +12,8 @@ class Pages(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         body = f'<html lang=es><title>{self.path[1:]}</title><p id=a>Los precios subieron un cinco por ciento el año pasado.</p>' + ''.join(f'<div class={c}>x</div>' for c in ADS)
+        if self.path == '/again':  # for as long as the first page says
+            body += '<script>if(+localStorage.end>Date.now())setTimeout(()=>location.reload(),150)</script>'
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.end_headers()
@@ -143,7 +145,8 @@ def try_windows(w, here, until, slowest, p):
     return f'{grown} more fonts and brushes after 10 windows, {seen[-1][1] - seen[1][1]} more icons and windows'
 
 
-def try_languages(w, here, until, slowest, p):
+def threads_of(w, p):
+    """Counts the threads of the program."""
     import ctypes.wintypes as W
     k = w.C.windll.kernel32
 
@@ -159,6 +162,11 @@ def try_languages(w, here, until, slowest, p):
             more = k.Thread32Next(snap, w.C.byref(e))
         k.CloseHandle(snap)
         return n
+    return threads
+
+
+def try_languages(w, here, until, slowest, p):
+    threads = threads_of(w, p)
     at = here + '/a'
     w.js(at, "{const a=Element.prototype.attachShadow;Element.prototype.attachShadow=function(){return window.S=a.call(this,{mode:'open'})}}0")
     w.js(at, "getSelection().selectAllChildren(document.getElementById('a'))")
@@ -183,6 +191,22 @@ def try_languages(w, here, until, slowest, p):
     # the language that was chosen last still comes: it was part of the download for the one before
     until(lambda: 'percent' in w.js(at, "window.S.querySelector('[role=status]').textContent"), 45)
     return f'{most - before} more threads at most, and the last language came'
+
+
+def try_reloads(w, here, until, slowest, p):
+    """A page that is being translated loads itself again and again while its language downloads."""
+    threads = threads_of(w, p)
+    w.click(-300, 58)
+    until(lambda: os.path.isdir(os.path.join(w.D, 'translate')), 5)
+    before = threads()
+    w.js(here + '/a', "localStorage.end=Date.now()+8000;location='/again';0")
+    most, end = 0, time.time() + 8
+    while time.time() < end:
+        most = max(most, threads())
+        time.sleep(.05)
+    assert most - before < 15, f'{most - before} more threads'
+    until(lambda: any('א' <= c <= 'ת' for c in w.js(here + '/again', 'a.innerText')), 45)
+    return f'{most - before} more threads at most, and the page was translated in the end'
 
 
 if len(sys.argv) > 2:

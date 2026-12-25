@@ -4,7 +4,7 @@ use super::Options;
 use crate::update::curl;
 use adblock::{Engine, FilterSet, lists::ParseOptions, resources::{MimeType, PermissionMask, Resource, ResourceType}};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
-use std::{collections::{HashMap, HashSet}, fs, os::windows::{fs::OpenOptionsExt, process::CommandExt}, path::{Path, PathBuf}, process::Command, time::Duration};
+use std::{collections::{HashMap, HashSet}, fs, os::windows::fs::OpenOptionsExt, path::{Path, PathBuf}, time::Duration};
 
 /// Addresses of lists the user added, one on each line.
 pub const OWN_LISTS: &str = "my-lists.txt";
@@ -165,9 +165,8 @@ fn fetch_resources(dir: &Path, folder: &Path) -> Option<()> {
     fs::create_dir_all(&to).ok()?;
     let made = curl(&format!("https://codeload.github.com/gorhill/uBlock/tar.gz/{UBO}"), &pack).then(|| {
         // Windows' own tar refuses paths that point outside the folder
-        let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32\\tar.exe");
-        Command::new(tar).arg("-xf").arg(&pack).arg("-C").arg(&to).args(["--strip-components=2", "*/src/js/*", "*/src/web_accessible_resources/*"])
-            .creation_flags(0x0800_0000).status().ok().filter(|s| s.success())?;
+        crate::system::tool("tar.exe").arg("-xf").arg(&pack).arg("-C").arg(&to).args(["--strip-components=2", "*/src/js/*", "*/src/web_accessible_resources/*"])
+            .status().ok().filter(|s| s.success())?;
         let all = resources(&to)?;
         let tmp = folder.join("new.tmp");
         fs::write(&tmp, serde_json::to_vec(&all).ok()?).ok()?;

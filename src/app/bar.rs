@@ -26,6 +26,9 @@ pub enum News {
     Language(u32, &'static str),
     /// Whether the download of a language for this translation worked.
     LanguageHere(String, std::result::Result<(), &'static str>),
+    /// The same two for the page in a tab, with the number of its translation.
+    PageLanguage(u32, u32, &'static str),
+    PageLanguageHere(u32, u32, std::result::Result<(), &'static str>),
 }
 
 /// Where each of `ENGINES` answers with suggestions, as `["words",["one","two"]]`. Bing and Startpage gave no answer (December 2026).
@@ -194,6 +197,8 @@ impl App {
             News::Translated(_, Err(why)) => self.say(why.into()),
             News::Language(n, from) => self.language_found(n, from),
             News::LanguageHere(key, res) => self.language_here(key, res),
+            News::PageLanguage(id, n, from) => self.live_language(id, n, from),
+            News::PageLanguageHere(id, n, res) => self.live_here(id, n, res),
             News::Words(words, list) => {
                 self.asking = false;
                 self.engine_words = (words, list);
@@ -251,11 +256,12 @@ impl App {
         });
     }
 
-    pub(super) fn change_engines(&mut self, f: impl FnOnce(&mut Vec<Entry>)) {
-        self.store.engines = self.store.read("engines.txt");
-        f(&mut self.store.engines);
-        self.store.save("engines.txt", &self.store.engines);
+    /// False when nothing changed, because they can't be read.
+    pub(super) fn change_engines(&mut self, f: impl FnOnce(&mut Vec<Entry>)) -> bool {
+        let Some((_, new)) = self.store.change("engines.txt", f) else { return false };
+        self.store.engines = new;
         self.refill();
+        true
     }
 
     /// What to show in place of the address of a page of results.

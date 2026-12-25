@@ -1,5 +1,5 @@
 //! Everything the user can do, in one table. Menus, keys, tooltips, the command search and the Help page all read it.
-use crate::app::Action::{self, *};
+use crate::{app::Action::{self, *}, store::Entry};
 use std::{collections::HashMap, sync::RwLock};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
@@ -193,10 +193,10 @@ static OWN: RwLock<Vec<(Action, &'static str)>> = RwLock::new(Vec::new());
 static KEYS: RwLock<Option<Keys>> = RwLock::new(None);
 
 /// The keys the user chose, by `Command::id`. An empty one takes the key away.
-pub fn set_own(list: &[(String, String)]) {
+pub fn set_own(list: &[Entry]) {
     let own = |id: &str| COMMANDS.iter().find(|c| c.id() == id).map(|c| c.act);
     // shortcut: a text is kept until the end; few are ever chosen
-    let new = list.iter().filter_map(|(id, key)| Some((own(id)?, if key.is_empty() { "" } else { &*tidy_key(key)?.leak() }))).collect();
+    let new = list.iter().filter_map(|e| Some((own(&e.url)?, if e.title.is_empty() { "" } else { &*tidy_key(&e.title)?.leak() }))).collect();
     *OWN.write().unwrap() = new;
     *KEYS.write().unwrap() = None;
 }

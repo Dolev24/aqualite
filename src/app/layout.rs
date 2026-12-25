@@ -21,7 +21,7 @@ fn window_of(sizes: &[i32], keep: Option<usize>, first: usize, room: i32) -> (us
     (first, fit(first))
 }
 
-/// The steps of Zoom in and Zoom out are in site.rs; these are the parts a key press can reach, in order.
+/// The parts of the window that a key press can reach, in order.
 #[derive(Clone, Copy, PartialEq)]
 enum Area { Address, Toolbar, Tabs, Bar, Notice, Page }
 
@@ -386,7 +386,7 @@ impl App {
             out.push((Part::Zoom, RECT { left: right - p(48), right, top: f.top + p(1), bottom: f.bottom - p(1) }));
             right -= p(52);
         }
-        for (part, on) in [(Part::Translate, tab.offers.1), (Part::Reader, tab.offers.0)] {
+        for (part, on) in [(Part::Translate, tab.offers.1 || tab.live.is_some()), (Part::Reader, tab.offers.0)] {
             if web && on && f.right - f.left > p(300) && self.wants(part) {
                 out.push((part, RECT { left: right - p(30), right, top: f.top + p(1), bottom: f.bottom - p(1) }));
                 right -= p(32);
@@ -755,7 +755,8 @@ impl App {
             Part::Site => "Settings for this site".into(),
             Part::Copy => "Copy address".into(),
             Part::Reader => "Reader view (F9)".into(),
-            Part::Translate => "Translate this page".into(),
+            Part::Translate if tab.live.as_ref().is_some_and(|l| l.wanted()) => "Show the original page. Right-click for languages".into(),
+            Part::Translate => "Translate this page. Right-click for languages".into(),
             Part::Zoom => "Back to normal size (Ctrl+0)".into(),
             Part::Star if self.store.is_bookmarked(&tab.url) => "Remove bookmark (Ctrl+D)".into(),
             Part::Star => hint(Action::Star),

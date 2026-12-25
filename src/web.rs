@@ -348,7 +348,7 @@ pub fn permit_name(kind: i32) -> &'static str {
     PERMITS.iter().find(|p| p.0.0 == kind).map_or("Something else", |p| p.1)
 }
 
-/// One process of the engine: its id, what it is, and the addresses of the pages in it.
+/// One process of the engine: its id and the addresses of the pages in it.
 pub struct Process {
     pub id: u32,
     pub pages: Vec<String>,
@@ -383,7 +383,7 @@ pub fn flag(f: impl FnOnce(*mut BOOL) -> Result<()>) -> bool {
     f(&mut b).is_ok() && b.as_bool()
 }
 
-/// Start the engine, unless that is going on already. Reports `Ev::Env`.
+/// Whether this can be the address of a proxy server, such as "socks5://10.0.0.1:1080".
 pub fn good_proxy(text: &str) -> bool {
     let (kind, at) = text.split_once("://").unwrap_or(("http", text));
     let (host, port) = at.rsplit_once(':').unwrap_or(("", ""));
@@ -411,6 +411,7 @@ impl Engine {
     }
 }
 
+/// Start the engine, unless that is going on already. Reports `Ev::Env`.
 pub fn create_env(dir: &std::path::Path, how: Engine) -> Result<()> {
     if STARTING.get() {
         return Ok(());
@@ -722,6 +723,9 @@ impl Page {
                         word if is_panel(id) && from.starts_with(TRANSLATOR) => if let Some(answer) = word.strip_prefix("translated ") {
                             push(Ev::Translated(id, answer.into()));
                         },
+                        word if word.starts_with("live ") => if word.len() < crate::app::LIVE_MOST {
+                            push(Ev::LiveTexts(id, word[5..].into()));
+                        },
                         word if word.starts_with("translate ") => push(Ev::TranslateAs(id, word[10..].into())),
                         word if word.starts_with("reader ") => push(Ev::ReaderSet(word[7..].into())),
                         word if word.starts_with("hide ") => push(Ev::HidePart(id, from, word[5..].into())),
@@ -781,6 +785,9 @@ impl Page {
                 Ok(())
             })), &mut t)?;
             wv.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(&DOMContentLoadedEventHandler::create(Box::new(move |wv, _| {
+                if !is_panel(id) {
+                    push(Ev::Parsed(id));
+                }
                 if let Some(wv) = wv.filter(|wv| !is_panel(id) && option(|o| o.ahead) && Some(text(|p| wv.Source(p))).is_some_and(|u| u.starts_with("https://") && !at_home(&u))) {
                     // in a world of its own: many sites only allow their own scripts to add this
                     crate::dark::call(&wv.clone(), w!("Page.getFrameTree"), serde_json::json!({}), move |v| {
@@ -1460,7 +1467,7 @@ impl Page {
         }));
         let start = || unsafe {
             self.wv.cast::<ICoreWebView2_3>()?.SetVirtualHostNameToFolderMapping(&HSTRING::from(host(TRANSLATOR)), &HSTRING::from(dir), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY)?;
-            self.wv.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(format!("var WORK={work}")), &ready)
+            self.wv.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(format!("var WORK={work};")), &ready)
         };
         if start().is_err() {
             push(Ev::Translated(id, String::new()));

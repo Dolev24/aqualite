@@ -2,7 +2,7 @@
 off screen, no sound. Needs Python 3 with Pillow, and Node 22 for `js`. See smoke.py for an example.
 
 Set AQUALITE_DATA to an empty test folder and AQUALITE_EXE to the program before importing this."""
-import ctypes as C, ctypes.wintypes as W, os, socket, subprocess, sys, time
+import ctypes as C, ctypes.wintypes as W, json, os, socket, subprocess, sys, time
 from PIL import Image
 
 sys.stdout.reconfigure(encoding='utf8')
@@ -71,6 +71,22 @@ def start(arg=None, sleep=None, size=(1280, 860), more=''):
 def stop(p):
     u.PostMessageW(win(), 0x10, 0, 0)
     return p.wait(20)
+
+
+def rest(secs=10):
+    """Until the program itself, not the engine, has done all it was sent: it answers, and used no processor time for a moment."""
+    d, used, k = W.DWORD(), C.c_uint64(), C.windll.kernel32
+    u.GetWindowThreadProcessId(C.c_void_p(win()), C.byref(d))
+    k.OpenProcess.restype = C.c_void_p
+    p = k.OpenProcess(0x1000, False, d.value)
+    end, quiet, before = time.time() + secs, 0, None
+    while p and quiet < 6 and time.time() < end:
+        u.SendMessageW(win(), 0, 0, 0)
+        k.QueryProcessCycleTime(C.c_void_p(p), C.byref(used))
+        quiet = quiet + 1 if before is not None and used.value - before < 1_000_000 else 0
+        before = used.value
+        time.sleep(.03)
+    k.CloseHandle(C.c_void_p(p))
 
 
 def text(h):
@@ -167,7 +183,21 @@ def answer(ok=True, wait=30):
     return said
 
 
+node = None  # the one that `keep_node` started
+
+
+def keep_node():
+    """From now on one Node runs all of `js`, on one connection for each page. Not where a page has to fall asleep:
+    one with a connection never does."""
+    global node
+    node = subprocess.Popen(['node', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'js.mjs'), str(PORT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf8')
+
+
 def js(page, code):
     """Run `code` in the open page whose address starts with `page`, as if the user had just clicked."""
+    if node:
+        node.stdin.write(json.dumps([page, code]) + '\n')
+        node.stdin.flush()
+        return node.stdout.readline().strip()
     here = os.path.dirname(os.path.abspath(__file__))
     return subprocess.run(['node', os.path.join(here, 'js.mjs'), str(PORT), page, code], capture_output=True, text=True, encoding='utf8').stdout.strip()
