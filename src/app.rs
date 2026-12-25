@@ -636,6 +636,7 @@ pub struct App {
     pub list: HWND,
     pub scroll_bar: HWND,
     scroll: Scroll,
+    pull: Option<scroll::Pull>,
     /// Where each row goes, before scrolling.
     rects: Vec<RECT>,
     /// How many sites the home page had room for when its rows were made.
@@ -802,7 +803,7 @@ impl App {
         store.trim_history(now());
         let mut app = Self {
             hwnd: w.hwnd, edit: w.edit, find: w.find, list: w.list, scroll_bar: w.scroll_bar, drop: w.drop, notice: w.notice, panel_box: w.panel_box, tip: w.tip,
-            scroll: Scroll::default(), rects: vec![], room: 0, mouse: POINT::default(), aim: None, news: String::new(), news_button: None, undo: None,
+            scroll: Scroll::default(), pull: None, rects: vec![], room: 0, mouse: POINT::default(), aim: None, news: String::new(), news_button: None, undo: None,
             closed: if private { vec![] } else { store.read("closed.txt") }, notes: if private { vec![] } else { store.read("notes.txt") }, downs: Down::shared(&store),
             store, dir, bare, gone: false, desk: 0, parked: false, backdrop: Default::default(), asked: String::new(), asking: false, engine_words: Default::default(), peeking: false, side_open: false, name: String::new(), applied: Cell::new(0), picked: vec![], drag: None, drop_state: Default::default(), unread: Cell::new(0), engine_fault: String::new(), tabs: vec![], groups: vec![], active: 0, pair: None, first_tab: Cell::new(0), follow: Cell::new(true),
             panel: View::None, panel_id: web::PANELS + next_id(), panel_shown: false, jobs: vec![], panel_jar: 0, translating: None, fetching: false, clearing: 0, rows: vec![], drops: vec![], update: None, offered: None, bar_widths: vec![], menu: None, hover: None, focus: None, restore: None,
@@ -1294,6 +1295,7 @@ impl App {
             }
             Ev::ClosePanel => {}
             Ev::PageFocus(id) => {
+                self.end_pull();
                 self.close_sound();
                 self.close_dark(false);
                 self.handle(Ev::ClosePanel);

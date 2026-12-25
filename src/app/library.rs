@@ -120,6 +120,20 @@ impl Down {
     }
 }
 
+/// The icon for a kind of file, by its ending.
+fn file_icon(kind: &str) -> icons::Icon {
+    match kind {
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "bmp" | "svg" | "ico" | "heic" | "tif" | "tiff" => icons::PICTURE,
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" | "wmv" | "ts" => icons::PLAY,
+        "mp3" | "wav" | "flac" | "m4a" | "ogg" | "opus" | "aac" | "wma" => icons::MUSIC,
+        "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "iso" => icons::ARCHIVE,
+        "pdf" | "doc" | "docx" | "txt" | "rtf" | "odt" | "epub" | "md" => icons::PAPER,
+        "xls" | "xlsx" | "csv" | "ods" => icons::TABLE,
+        "exe" | "msi" | "msix" | "appx" | "bat" | "cmd" => icons::WINDOW,
+        _ => icons::FILE,
+    }
+}
+
 /// "12 MB". Counted as Windows does.
 fn bytes(n: i64) -> String {
     let (mut v, mut unit) = (n.max(0) as f64, 0);
@@ -456,7 +470,7 @@ impl App {
                 State::Done => "Open",
                 State::Failed(_) => "Try again",
             };
-            Row { badge: Some(Badge::Icon(icons::FILE)), right: button.into(), pill: true, more: true, gone: Some(Gone::Down(d.id)), bar: d.share().filter(|_| d.running()), ..Row::new(d.name(), d.note(), Act::Down(d.id)) }
+            Row { badge: Some(Badge::Icon(file_icon(&d.kind()))), right: button.into(), pill: true, more: true, gone: Some(Gone::Down(d.id)), bar: d.share().filter(|_| d.running()), ..Row::new(format!("{}{}", draw::FROM_LEFT, d.name()), d.note(), Act::Down(d.id)) }
         }).collect();
         if !out.is_empty() && w.is_empty() {
             out.insert(0, Row::button("Downloads folder", "", "Open", Action::OpenFolder));

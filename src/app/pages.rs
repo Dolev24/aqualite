@@ -99,11 +99,13 @@ pub(super) struct Row {
     pub known: Option<usize>,
     /// Two next to each other where there is room.
     pub half: bool,
+    /// The title gets up to three lines.
+    pub long: bool,
 }
 
 impl Row {
     pub fn new(title: impl Into<String>, note: impl Into<String>, act: Act) -> Self {
-        Self { head: false, badge: None, title: title.into(), note: note.into(), right: String::new(), pill: false, act, on: None, gone: None, more: false, bar: None, tile: false, art: None, half: false, enter: false, known: None }
+        Self { head: false, badge: None, title: title.into(), note: note.into(), right: String::new(), pill: false, act, on: None, gone: None, more: false, bar: None, tile: false, art: None, half: false, long: false, enter: false, known: None }
     }
 
     pub fn head(title: impl Into<String>) -> Self {
@@ -130,12 +132,13 @@ impl Row {
             _ if self.art.is_some() && self.on.is_some() => if self.on == Some(true) { "chosen".into() } else { String::new() },
             (Some(on), ..) => format!("switch, {}", if on { "on" } else { "off" }),
             (_, true, _) => format!("{}, button", self.right),
+            _ if self.art == Some(Art::Tool) => "button".into(),
             _ => match self.bar {
                 Some(b) if self.right.is_empty() => format!("{} percent", b / 10),
                 _ => self.right.clone(),
             },
         };
-        [self.title.as_str(), &self.note, &state].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+        [self.title.trim_start_matches(draw::FROM_LEFT), &self.note, &state].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -538,8 +541,9 @@ impl App {
 
     fn history_top(&self, out: &mut Vec<Row>, w: &[String]) {
         if w.is_empty() && !self.store.private && !self.store.history.is_empty() {
-            let rows = [self.setting_row(Setting::HistSort), Row::button("Clear browsing data", "History, cookies and stored files", "Clear...", Action::ClearData), Row::button("Save history as a file", "A table with all pages", "Save...", Action::SaveHistory)];
-            out.splice(0..0, rows);
+            let tool = |icon, name: String, act| Row { art: Some(Art::Tool), tile: true, badge: Some(Badge::Icon(icon)), ..Row::new(name, "", Act::Do(act)) };
+            let sort = self.store.settings.name(Setting::HistSort);
+            out.splice(0..0, [tool(icons::SORT, format!("Sorted {}", sort.to_lowercase()), Action::Choose(Setting::HistSort)), tool(icons::TRASH, "Clear browsing data".into(), Action::ClearData), tool(icons::DOWNLOAD, "Save as a file".into(), Action::SaveHistory)]);
         }
     }
 
@@ -548,7 +552,7 @@ impl App {
             "" => date(n.time),
             site => format!("{site}, {}", date(n.time)),
         };
-        self.notes.iter().rev().map(|n| Row { more: true, gone: Some(Gone::Note(n.clone())), ..Row::new(n.title.clone(), when(n), Act::Note(n.clone())) }).collect()
+        self.notes.iter().rev().map(|n| Row { long: true, more: true, gone: Some(Gone::Note(n.clone())), ..Row::new(n.title.clone(), when(n), Act::Note(n.clone())) }).collect()
     }
 
     fn extension_rows(&self) -> Vec<Row> {
@@ -768,7 +772,19 @@ impl App {
         }
     }
 
+    /// Whether a middle click here opens a page in a tab. Anywhere else it scrolls.
+    pub(super) fn opens_page(&self, p: POINT) -> bool {
+        self.row_at(p).is_some_and(|i| match &self.rows[i].act {
+            Act::Open(_) => true,
+            Act::Note(n) => !n.url.is_empty(),
+            _ => false,
+        })
+    }
+
     pub(super) fn row_click(&mut self, p: POINT, how: How) {
+        if how == How::End && !self.opens_page(p) {
+            return;
+        }
         self.hover_row(p); // a tap comes without a move, and menus open at the chosen row
         let Some(i) = self.row_at(p).filter(|i| !self.rows[*i].head) else { return };
         let (r, at) = (&self.rows[i], self.row_rect(i));
@@ -875,7 +891,7 @@ impl App {
         match (&r.gone, r.on) {
             (Some(Gone::Extension(id)), Some(on)) => self.panel_job(Job::Enable(id.clone(), !on)),
             // Space presses switches and buttons, but doesn't open pages
-            (_, on) if on.is_some() || r.pill || matches!(r.act, Act::Fold(_)) => self.open_row(i, How::Here),
+            (_, on) if on.is_some() || r.pill || r.art == Some(Art::Tool) || matches!(r.act, Act::Fold(_)) => self.open_row(i, How::Here),
             _ => {}
         }
     }

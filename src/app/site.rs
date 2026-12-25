@@ -144,13 +144,18 @@ impl App {
             m.push(Item::More(format!("{what}: {state}"), vec![choice(None, "Ask"), choice(Some(true), "Allow"), Item::Do(Ev::Lend(url.into(), kind.0), "Allow for one hour".into()), choice(Some(false), "Block")]));
         }
         m.push(Item::Line);
-        // some are kept as what is off, and shown as what is on
+        // some are kept as what is off, and shown as what is on. What few people change is under More, until it is changed
+        let mut rest = vec![];
         for (word, text, off) in [(sites::NO_SCRIPTS, "Allow scripts", true), (sites::MUTED, "Allow sound", true), (sites::NO_PICTURES, "Show pictures", true), (sites::POPUPS, "Allow pop-ups", false), (sites::AWAKE, "Keep this site loaded", false), (sites::STAY, "Stay signed in when clearing", false), (sites::FORGET, "Forget this site when I close it", false), (sites::READER, "Open articles in reader view", false), (sites::PHONE, "Phone version of this site", false), (sites::CHROME, "Tell this site I use Chrome", false)] {
             let on = sites::with(|s| s.has(url, word));
-            m.push(Item::Tick(Ev::Site(name.clone(), SiteDo::Word(word, !on)), text.into(), on != off));
+            let list = if on || matches!(word, sites::MUTED | sites::POPUPS) { &mut m } else { &mut rest };
+            list.push(Item::Tick(Ev::Site(name.clone(), SiteDo::Word(word, !on)), text.into(), on != off));
         }
         let dark = self.is_dark(url);
         m.push(Item::Tick(Ev::Site(url.into(), SiteDo::Dark), "Dark mode on this site".into(), dark));
+        if !rest.is_empty() {
+            m.push(Item::With(icons::DOTS, Item::More("More".into(), rest).into()));
+        }
         let more = |what, text: &str| Item::Do(Ev::Site(url.into(), what), text.into());
         if url.starts_with("https:") && self.front().is_some_and(|t| t.url == url) {
             m.insert(2, Item::Do(Ev::Do(Action::Certificate), "Certificate...".into()));

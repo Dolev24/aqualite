@@ -133,7 +133,7 @@ fn mouse_down() -> bool {
     unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 }
 }
 
-fn mouse() -> Option<POINT> {
+pub(super) fn mouse() -> Option<POINT> {
     #[cfg(debug_assertions)]
     if let Some([x, y, _]) = pretend() {
         return Some(POINT { x, y });
@@ -851,6 +851,7 @@ impl App {
 
     /// The mouse button is up again.
     pub(super) fn let_go(&mut self) {
+        self.end_pull();
         if self.drop_mark() {
             return;
         }

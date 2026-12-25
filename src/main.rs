@@ -279,6 +279,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_ACTIVATE => {
                 if wp.0 & 0xffff != 0 {
                     frames::used(hwnd);
+                } else if read_at(hwnd, App::pulling).flatten().is_some() {
+                    push(Ev::Released);
                 }
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
@@ -386,7 +388,7 @@ extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: us
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
-                let drawn = read_at(top(hwnd), |a| a.paint_list(dc)).is_some();
+                let drawn = read_at(top(hwnd), |a| a.paint_list(dc, ps.rcPaint)).is_some();
                 let _ = EndPaint(hwnd, &ps);
                 if !drawn {
                     push_to(top(hwnd), Ev::Repaint);
@@ -507,7 +509,27 @@ fn own_key(msg: &MSG) -> bool {
     let Some((edit, list, find, drops, notice)) = read_at(main, |a| (a.edit, a.list, a.find, a.drop, a.notice)) else { return false };
     let vk = VIRTUAL_KEY(msg.wParam.0 as u16);
     let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+    // a page that is pulled along has the mouse for itself, and anything that is pressed stops it
+    if let Some(held) = read_at(main, App::pulling).flatten() {
+        match msg.message {
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => return true,
+            WM_MBUTTONUP if held => return frames::change(main, App::free_pull).is_some(),
+            WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP | WM_XBUTTONUP => return frames::change(main, App::end_pull).is_some(),
+            WM_KEYDOWN | WM_SYSKEYDOWN | WM_MOUSEWHEEL => {
+                frames::change(main, App::end_pull);
+                if msg.message == WM_KEYDOWN && vk == VK_ESCAPE {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
     match msg.message {
+        WM_MBUTTONDOWN | WM_MBUTTONDBLCLK if msg.hwnd == main || msg.hwnd == list => {
+            let mut at = point(msg.lParam);
+            let _ = unsafe { ClientToScreen(msg.hwnd, &mut at) };
+            frames::change(main, |a| a.start_pull(at)) == Some(true)
+        }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let (ctrl, shift, alt) = (down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU));
             let (on_edit, on_list, on_find) = (msg.hwnd == edit, msg.hwnd == list, msg.hwnd == find);

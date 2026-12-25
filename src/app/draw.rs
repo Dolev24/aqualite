@@ -170,6 +170,30 @@ impl App {
         }
     }
 
+    /// How high a line of the usual font is.
+    pub(super) fn line(&self) -> i32 {
+        let mut r = RECT::default();
+        self.measure("A", DT_SINGLELINE, &mut r);
+        r.bottom
+    }
+
+    /// How many lines, up to three, the title of a `long` row `w` wide needs.
+    pub(super) fn title_lines(&self, s: &str, w: i32) -> i32 {
+        let mut r = RECT { right: (w - self.px(52)).max(1), ..Default::default() };
+        self.measure(s, DT_WORDBREAK | DT_EDITCONTROL, &mut r);
+        (r.bottom / self.line().max(1)).clamp(1, 3)
+    }
+
+    fn measure(&self, s: &str, how: DRAW_TEXT_FORMAT, r: &mut RECT) {
+        unsafe {
+            let dc = GetDC(Some(self.hwnd));
+            let old = SelectObject(dc, self.font.into());
+            DrawTextW(dc, &mut s.encode_utf16().chain([0]).collect::<Vec<u16>>(), r, how | DT_CALCRECT | DT_NOPREFIX);
+            SelectObject(dc, old);
+            ReleaseDC(Some(self.hwnd), dc);
+        }
+    }
+
     // ---- colours and fonts ----
 
     pub(super) fn load_theme(&mut self) {
@@ -863,8 +887,14 @@ impl App {
             right -= w + p(20);
         }
         let name = if row.note.is_empty() { RECT { left, right, ..r } } else { RECT { left, right, top: r.top + t(5), bottom: r.top + t(25) } };
-        self.label(dc, &row.title, self.font, th.text, name, DT_LEFT);
-        self.label(dc, &row.note, self.small, th.dim, RECT { left, right, top: r.top + t(24), bottom: r.bottom - t(4) }, DT_LEFT);
+        if row.long {
+            let lines = self.title_lines(&row.title, r.right - r.left);
+            let side = if lines > 1 && right_to_left(&row.title) { DT_RIGHT } else { DT_LEFT };
+            self.write(dc, &row.title, self.font, th.text, RECT { bottom: name.top + lines * self.line(), ..name }, DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | side);
+        } else {
+            self.label(dc, &row.title, self.font, th.text, name, DT_LEFT);
+        }
+        self.label(dc, &row.note, self.small, th.dim, RECT { left, right, top: r.bottom - t(24), bottom: r.bottom - t(4) }, DT_LEFT);
         if let Some(share) = row.bar {
             let track = RECT { left, right: r.right - p(12), top: r.bottom - p(5), bottom: r.bottom - p(2) };
             fill_round(dc, track, p(1), th.control);
@@ -877,9 +907,12 @@ fn bar_name(b: &Entry) -> &str {
     layout::bar_name(b)
 }
 
+/// Marks text that is drawn from left to right whatever it is made of, such as the name of a file: its ending belongs at the right.
+pub(super) const FROM_LEFT: char = '\u{200e}';
+
 /// Whether the first letter belongs to Hebrew, Arabic or their relatives.
 pub(super) fn right_to_left(s: &str) -> bool {
-    s.chars().find(|c| c.is_alphabetic()).is_some_and(|c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fefc}'))
+    !s.starts_with(FROM_LEFT) && s.chars().find(|c| c.is_alphabetic()).is_some_and(|c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fefc}'))
 }
 
 pub(super) fn fill(dc: HDC, r: RECT, color: u32) {
@@ -888,6 +921,12 @@ pub(super) fn fill(dc: HDC, r: RECT, color: u32) {
         FillRect(dc, &r, brush);
         let _ = DeleteObject(brush.into());
     }
+}
+
+/// A picture in memory to draw on. GDI+ is much faster on one of these than on what `CreateCompatibleBitmap` makes.
+pub(super) fn canvas(screen: HDC, w: i32, h: i32) -> HBITMAP {
+    let head = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+    unsafe { CreateDIBSection(Some(screen), &head, DIB_RGB_COLORS, &mut std::ptr::null_mut(), None, 0) }.unwrap_or_default()
 }
 
 /// How much of the usual rounding corners get, in percent.
@@ -1038,6 +1077,7 @@ mod tests {
     #[test]
     fn reading_order() {
         assert!(right_to_left("\u{5e9}\u{5dc}\u{5d5}\u{5dd} world") && right_to_left("12: \u{645}"));
+        assert!(!right_to_left("\u{200e}\u{5d3}\u{5d5}\u{5d7}.pdf"));
         assert!(!right_to_left("Hello \u{5e9}") && !right_to_left("123") && !right_to_left(""));
     }
 }

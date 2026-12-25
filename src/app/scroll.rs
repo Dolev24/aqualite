@@ -4,19 +4,40 @@ use super::*;
 
 const EASE: f64 = 0.14;
 
+/// This near to where the middle button went down, at 100% scaling, nothing moves.
+const STILL: f64 = 15.;
+
+/// The middle button was pressed on a page: it scrolls towards the mouse, faster the further that is.
+pub(super) struct Pull {
+    /// Where on the screen.
+    from: POINT,
+    /// The button is still down.
+    held: bool,
+    /// It has scrolled, so letting go of the button ends it.
+    moved: bool,
+    last: Instant,
+}
+
+/// Pixels in a second, for a mouse this far away at 100% scaling. The same as on websites (Chromium's `AutoscrollController`).
+fn pull_speed(away: f64) -> f64 {
+    if away.abs() <= STILL { 0. } else { away.signum() * away.abs().powf(2.2) * 0.008 }
+}
+
 #[derive(Default)]
 pub(super) struct Scroll {
     at: f64,
     from: f64,
     to: f64,
     start: Option<Instant>,
+    /// The offset of the picture that is on the screen.
+    shown: i32,
     /// Where the mouse is over the list while the wheel turns: the row that ends up there is highlighted.
     pointer: Option<POINT>,
 }
 
 impl Scroll {
     pub fn at(y: f64) -> Self {
-        Self { at: y, from: y, to: y, ..Self::default() }
+        Self { at: y, from: y, to: y, shown: y.round() as i32, ..Self::default() }
     }
 }
 
@@ -120,7 +141,81 @@ impl App {
     }
 
     pub fn scrolling(&self) -> bool {
-        self.scroll.start.is_some()
+        self.scroll.start.is_some() || self.pull.as_ref().is_some_and(|p| self.pulled(p, 0.05) != self.scroll.at)
+    }
+
+    // ---- the middle button ----
+
+    /// Where the page is `t` seconds later.
+    fn pulled(&self, pull: &Pull, t: f64) -> f64 {
+        let scale = unsafe { GetDpiForWindow(self.hwnd) }.max(1) as f64 / 96.;
+        let away = several::mouse().map_or(0, |m| m.y - pull.from.y) as f64 / scale;
+        self.limit(self.scroll.at + pull_speed(away) * scale * t)
+    }
+
+    /// Whether a page is being pulled along, and with the button down.
+    pub fn pulling(&self) -> Option<bool> {
+        self.pull.as_ref().map(|p| p.held)
+    }
+
+    /// The middle button went down here on the screen. False when it means something else there, or all of the page shows.
+    pub fn start_pull(&mut self, at: POINT) -> bool {
+        let (mut inside, mut on_list) = (at, at);
+        let _ = unsafe { (ScreenToClient(self.hwnd, &mut inside), ScreenToClient(self.list, &mut on_list)) };
+        if !self.on_own_page(at) || self.part_at(inside).is_some() || self.opens_page(on_list) || self.limit(f64::MAX) == 0. {
+            return false;
+        }
+        (self.scroll.to, self.scroll.start, self.scroll.pointer) = (self.scroll.at, None, None);
+        self.pull = Some(Pull { from: several::mouse().unwrap_or(at), held: true, moved: false, last: Instant::now() });
+        unsafe {
+            SetCapture(self.hwnd);
+            // near the start the main loop sleeps, and this looks where the mouse is
+            SetTimer(Some(self.hwnd), TIMER_SCROLL, 15, None);
+        }
+        self.scroll_step();
+        true
+    }
+
+    /// The middle button came up. After a click it goes on until the next one.
+    pub fn free_pull(&mut self) {
+        match &mut self.pull {
+            Some(p) if !p.moved => p.held = false,
+            _ => self.end_pull(),
+        }
+    }
+
+    pub fn end_pull(&mut self) {
+        if self.pull.take().is_none() {
+            return;
+        }
+        self.scroll.pointer = several::mouse().map(|mut at| {
+            let _ = unsafe { ScreenToClient(self.list, &mut at) };
+            at
+        });
+        self.scroll_to(self.scroll.at, false);
+        unsafe {
+            let _ = ReleaseCapture();
+            // the usual cursor would only come back with the next move
+            SendMessageW(self.hwnd, WM_SETCURSOR, Some(WPARAM(self.hwnd.0 as usize)), Some(LPARAM((WM_MOUSEMOVE << 16 | HTCLIENT) as isize)));
+        }
+    }
+
+    fn pull_step(&mut self) {
+        let Some(pull) = &self.pull else { return };
+        if !self.shows_list() {
+            return self.end_pull();
+        }
+        let to = self.pulled(pull, pull.last.elapsed().as_secs_f64().min(0.05));
+        let by = to - self.scroll.at;
+        (self.scroll.at, self.scroll.to) = (to, to);
+        if let Some(p) = &mut self.pull {
+            p.last = Instant::now();
+            p.moved |= by != 0.;
+        }
+        // Windows' own cursors for this: both ways, up and down. `winuser.h` has no names for them
+        let cursor = if by == 0. { 32652 } else if by < 0. { 32655 } else { 32656 };
+        unsafe { SetCursor(LoadCursorW(None, PCWSTR(cursor as _)).ok()) };
+        self.show_offset();
     }
 
     pub fn has_row(&self) -> bool {
@@ -148,6 +243,9 @@ impl App {
     }
 
     pub fn scroll_step(&mut self) {
+        if self.pull.is_some() {
+            return self.pull_step();
+        }
         let Some(start) = self.scroll.start else { return };
         self.scroll.at = eased(self.scroll.from, self.scroll.to, start.elapsed().as_secs_f64());
         if self.scroll.at == self.scroll.to { self.settle() } else { self.show_offset() }
@@ -155,7 +253,9 @@ impl App {
 
     fn settle(&mut self) {
         self.scroll.start = None;
-        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_SCROLL) };
+        if self.pull.is_none() {
+            let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_SCROLL) };
+        }
         self.show_offset();
         self.tell_list(LB_SETTOPINDEX, self.first_row());
         if let Some(p) = self.scroll.pointer.take() {
@@ -163,11 +263,22 @@ impl App {
         }
     }
 
-    fn show_offset(&self) {
-        let info = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_POS, nPos: self.offset(), ..Default::default() };
+    fn show_offset(&mut self) {
+        let (y, h) = (self.offset(), self.view_height());
+        let by = std::mem::replace(&mut self.scroll.shown, y) - y;
+        if by == 0 {
+            return;
+        }
+        let info = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_POS, nPos: y, ..Default::default() };
         unsafe {
             SetScrollInfo(self.scroll_bar, SB_CTL, &info, true);
-            let _ = InvalidateRect(Some(self.list), None, false);
+            // drawing all of it takes longer than a picture on the screen lasts, so what is there moves along. Not at
+            // home, where the picture behind the rows stays, and not when some of it is out of date
+            if self.at_home() || by.abs() >= h || GetUpdateRect(self.list, None, false).as_bool() {
+                let _ = InvalidateRect(Some(self.list), None, false);
+            } else {
+                ScrollWindowEx(self.list, 0, by, None, None, None, None, SW_INVALIDATE);
+            }
         }
     }
 
@@ -177,11 +288,13 @@ impl App {
             SendMessageW(self.list, WM_SETREDRAW, Some(WPARAM(0)), None);
             SendMessageW(self.list, msg, Some(WPARAM(i)), None);
             SendMessageW(self.list, WM_SETREDRAW, Some(WPARAM(1)), None);
-            let _ = InvalidateRect(Some(self.list), None, false);
         }
     }
 
     pub(super) fn select_row(&self, i: usize) {
+        for row in self.selected_row().into_iter().chain([i]) {
+            let _ = unsafe { InvalidateRect(Some(self.list), Some(&self.row_rect(row)), false) };
+        }
         self.tell_list(LB_SETCURSEL, i);
         self.tell_list(LB_SETTOPINDEX, self.first_row());
     }
@@ -324,7 +437,7 @@ impl App {
             let (cols, h, under) = a.size(w * 96 / unsafe { GetDpiForWindow(self.hwnd) }.max(1) as i32);
             (cols, self.tx(h), self.px(under))
         };
-        self.rects = place_rows(&self.rows.iter().map(|r| if let Some(a) = r.art { art(a) } else if r.tile { tile } else if r.half { half } else { full }).collect::<Vec<_>>(), w, gap);
+        self.rects = place_rows(&self.rows.iter().map(|r| if let Some(a) = r.art { art(a) } else if r.tile { tile } else if r.half { half } else if r.long { (1, self.row_height() + (self.title_lines(&r.title, w) - 1) * self.line(), 0) } else { full }).collect::<Vec<_>>(), w, gap);
         // tiles under a heading begin where it does
         let from = self.rows.iter().position(|r| r.tile).filter(|i| self.at_home() && (*i == 0 || !self.rows[i - 1].head));
         if let Some(from) = from {
@@ -340,7 +453,7 @@ impl App {
         };
         place(self.list, side, area.right - bar - side, show);
         place(self.scroll_bar, area.right - bar, bar, show && bar > 0);
-        let info = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_RANGE | SIF_PAGE, nMax: (all - 1).max(0), nPage: h as u32, ..Default::default() };
+        let info = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_RANGE | SIF_PAGE | SIF_POS, nMax: (all - 1).max(0), nPage: h as u32, nPos: self.offset(), ..Default::default() };
         unsafe {
             SetScrollInfo(self.scroll_bar, SB_CTL, &info, true);
             let _ = InvalidateRect(Some(self.list), None, false); // Windows would keep the old picture where the two overlap
@@ -350,26 +463,31 @@ impl App {
         }
     }
 
-    /// The whole view at once, off screen first: nothing flickers and rows never part from each other.
-    pub fn paint_list(&self, screen: HDC) {
+    /// What is in `dirty`, off screen first: nothing flickers and rows never part from each other.
+    pub fn paint_list(&self, screen: HDC, dirty: RECT) {
         let mut all = RECT::default();
         unsafe {
             let _ = GetClientRect(self.list, &mut all);
             let dc = CreateCompatibleDC(Some(screen));
-            let bmp = CreateCompatibleBitmap(screen, all.right, all.bottom);
+            let bmp = draw::canvas(screen, all.right, all.bottom);
             let old = SelectObject(dc, bmp.into());
-            draw::fill(dc, all, self.theme.page);
+            IntersectClipRect(dc, dirty.left, dirty.top, dirty.right, dirty.bottom);
+            draw::fill(dc, dirty, self.theme.page);
             let mut at = [POINT::default()];
             MapWindowPoints(Some(self.list), Some(self.hwnd), &mut at);
             self.draw_backdrop(dc, at[0]);
             let (selected, focus) = (self.selected_row(), GetFocus() == self.list);
             let first = self.first_row();
-            let cards = self.front().is_some_and(|t| !matches!(t.kind, Kind::Home | Kind::Marks | Kind::History));
-            let head = |i: Option<usize>| i.and_then(|i| self.rows.get(i)).is_none_or(|r| r.head);
+            let cards = self.front().is_some_and(|t| !matches!(t.kind, Kind::Home));
+            // where a card ends
+            let head = |i: Option<usize>| i.and_then(|i| self.rows.get(i)).is_none_or(|r| r.head || r.tile);
             for (i, row) in self.rows.iter().enumerate().skip(first) {
                 let r = self.row_rect(i);
-                if r.top >= all.bottom {
+                if r.top >= dirty.bottom {
                     break;
+                }
+                if r.bottom <= dirty.top {
+                    continue;
                 }
                 let hot = selected == Some(i);
                 let state = SaveDC(dc);
@@ -377,7 +495,7 @@ impl App {
                 self.draw_row_on(dc, row, r, hot, hot && focus, cards.then(|| (head(i.checked_sub(1)), head(Some(i + 1)))));
                 let _ = RestoreDC(dc, state);
             }
-            let _ = BitBlt(screen, 0, 0, all.right, all.bottom, Some(dc), 0, 0, SRCCOPY);
+            let _ = BitBlt(screen, dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top, Some(dc), dirty.left, dirty.top, SRCCOPY);
             SelectObject(dc, old);
             let _ = DeleteObject(bmp.into());
             let _ = DeleteDC(dc);
@@ -427,6 +545,12 @@ mod tests {
         };
         assert_eq!(at(3), [(0, 112), (124, 236), (62, 174)]);
         assert_eq!((at(1), at(2), at(0)), (vec![(62, 174)], vec![(0, 112), (124, 236)], vec![]));
+    }
+
+    #[test]
+    fn pulling() {
+        assert_eq!((pull_speed(0.), pull_speed(15.), pull_speed(-15.)), (0., 0., 0.));
+        assert!((200. ..210.).contains(&pull_speed(100.)) && pull_speed(-300.) < -2000.);
     }
 
     #[test]

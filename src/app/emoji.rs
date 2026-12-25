@@ -68,6 +68,9 @@ impl Kit {
     fn draw(&'static self, dc: HDC, s: &str, font: HFONT, inks: &[u32], r: RECT, flags: DRAW_TEXT_FORMAT) -> Result<()> {
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let (text, line) = self.layout(dc, s, font, w, flags)?;
+        if flags.contains(DT_WORDBREAK) {
+            unsafe { text.SetMaxHeight(h as f32)? }; // the dots come where this ends
+        }
         let top = if flags.contains(DT_VCENTER) { (h - line) / 2 } else { 0 };
         unsafe {
             let to = self.gdi.CreateBitmapRenderTarget(Some(dc), w as u32, h.max(1) as u32)?;

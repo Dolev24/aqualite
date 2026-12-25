@@ -281,11 +281,11 @@ impl App {
         m.extend([self.cmd_as(Action::History, "History and tabs"), c(Action::Downloads), c(Action::Notes), c(Action::ManageExtensions), c(Action::ClearData), Line, Zoom(self.zoom_now()), c(Action::Find), c(Action::Print), Line]);
         m.push(more(icons::FILE, "This page", vec![
             c(Action::SavePage), c(Action::SavePdf), Line, more(icons::CAMERA, "Pictures", vec![c(Action::Shot), c(Action::ShotPart), c(Action::ShotFull), Line, c(Action::ReadPart), c(Action::PickColour)]), Line,
-            c(Action::Reader), c(Action::ReadAloud), c(Action::Translate), c(Action::Pip),
-            more(icons::PLAY, "Video and sound", vec![c(Action::PlayPause), act(Action::Seek(-10), "Back 10 seconds"), act(Action::Seek(10), "On 10 seconds"), c(Action::Seek(0)), Line, c(Action::Speed(5)), c(Action::Speed(-5))]), Line,
-            c(Action::CopyClean), c(Action::CopyTitled), c(Action::Share), c(Action::Qr), more(icons::BELL, "Follow for changes", self.follow_items()), c(Action::DarkPage),
+            c(Action::Reader), c(Action::ReadAloud), c(Action::Translate),
+            more(icons::PLAY, "Video and sound", vec![c(Action::Pip), Line, c(Action::PlayPause), act(Action::Seek(-10), "Back 10 seconds"), act(Action::Seek(10), "On 10 seconds"), c(Action::Seek(0)), Line, c(Action::Speed(5)), c(Action::Speed(-5))]), Line,
+            c(Action::CopyClean), c(Action::Share), c(Action::Qr), Line, c(Action::DarkPage),
             more(icons::WRENCH, "Fix this page", vec![c(Action::AllowCopy), c(Action::Unstick), c(Action::HidePart), c(Action::HardReload), c(Action::Archive)]),
-            c(Action::SearchHere), c(Action::PageInfo),
+            more(icons::DOTS, "More", vec![c(Action::SearchHere), c(Action::CopyTitled), more(icons::BELL, "Follow for changes", self.follow_items()), c(Action::PageInfo)]),
         ]));
         m.push(more(icons::TABS, "Tabs", vec![
             with(icons::SEARCH, self.cmd_as(Action::History, "Search tabs")), Line, if self.beside().is_empty() { c(Action::SideBySide) } else { act(Action::SideBySide, "Stop side by side") },
@@ -403,16 +403,19 @@ impl App {
             groups.extend([Line, act(Action::On(id, TabDo::Leave), "Remove from group")]);
         }
         let paired = self.pair.as_ref().is_some_and(|p| p.ids.contains(&id));
+        let rest = vec![
+            if paired { act(Action::On(id, TabDo::Side), "Take out of side by side") } else { on(TabDo::Side, "Show side by side", site && i != self.active && self.front().is_some_and(Tab::is_site)) },
+            self.window_items(Action::On(id, TabDo::Out), self.tabs.len() > 1, move |h| Action::On(id, TabDo::To(h))), Line,
+            self.beside_item(i), self.jar_items(i), Line,
+            on(TabDo::Unload, "Unload now", t.page().is_some() && !self.in_view(id)),
+            if site { Tick(Ev::Do(Action::On(id, TabDo::Awake)), "Keep this site loaded".into(), sites::with(|s| s.has(&t.url, sites::AWAKE))) } else { Off("Keep this site loaded".into()) },
+        ];
         vec![
             on(TabDo::NewNext, "New tab next to this", true), on(TabDo::Duplicate, "Duplicate", t.kind == Kind::Web), on(TabDo::Reload, "Reload", site), Line,
             on(TabDo::Pin, if t.pinned { "Unpin tab" } else { "Pin tab" }, true), on(TabDo::Mute, if t.sound.muted() { "Unmute tab" } else { "Mute tab" }, t.kind == Kind::Web),
             with(icons::TABS, if t.pinned { Off("Add to group".into()) } else { More("Add to group".into(), groups) }),
-            if paired { act(Action::On(id, TabDo::Side), "Take out of side by side") } else { on(TabDo::Side, "Show side by side", site && i != self.active && self.front().is_some_and(Tab::is_site)) },
-            on(TabDo::Name, "Name this tab...", true), on(TabDo::Unload, "Unload now", t.page().is_some() && !self.in_view(id)),
-            if site { Tick(Ev::Do(Action::On(id, TabDo::Awake)), "Keep this site loaded".into(), sites::with(|s| s.has(&t.url, sites::AWAKE))) } else { Off("Keep this site loaded".into()) },
-            self.beside_item(i), self.jar_items(i),
-            self.window_items(Action::On(id, TabDo::Out), self.tabs.len() > 1, move |h| Action::On(id, TabDo::To(h))),
-            Line, on(TabDo::Copy, "Copy address", site), on(TabDo::Later, "Save to Read later", site), Line,
+            on(TabDo::Name, "Name this tab...", true), Line,
+            on(TabDo::Copy, "Copy address", site), on(TabDo::Later, "Save to Read later", site), more(icons::DOTS, "More", rest), Line,
             on(TabDo::Close, "Close tab", true), on(TabDo::Others, "Close other tabs", self.tabs.len() > 1),
             on(TabDo::Right, if self.on(Setting::Side) { "Close tabs below" } else { "Close tabs to the right" }, !last), self.cmd(Action::Reopen),
         ]
@@ -452,7 +455,9 @@ impl App {
                 m.push(Do(Ev::OpenAt(store::file_url(&self.copy_file(url).to_string_lossy()), How::Tab), "Open the saved copy".into()));
             }
         }
-        m.extend([Line, Do(Ev::AskBookmark(url.clone(), false), "Edit name...".into()), Do(Ev::AskBookmark(url.clone(), true), "Edit address...".into()), Do(Ev::AskTag(url.clone()), "Note or tags...".into()), more(icons::FOLDER, "Move to folder", folders), Do(Ev::MoveMark(url.clone(), -1), "Move up".into()), Do(Ev::MoveMark(url.clone(), 1), "Move down".into()), Do(Ev::SortMarks(b.place.clone()), "Sort all by name".into()), Line,
+        let side = m.remove(4);
+        let rest = vec![side, Do(Ev::AskTag(url.clone()), "Note or tags...".into()), Line, Do(Ev::MoveMark(url.clone(), -1), "Move up".into()), Do(Ev::MoveMark(url.clone(), 1), "Move down".into()), Do(Ev::SortMarks(b.place.clone()), "Sort all by name".into())];
+        m.extend([Line, Do(Ev::AskBookmark(url.clone(), false), "Edit name...".into()), Do(Ev::AskBookmark(url.clone(), true), "Edit address...".into()), more(icons::FOLDER, "Move to folder", folders), more(icons::DOTS, "More", rest), Line,
             Do(Ev::Copy(url.clone(), "Address copied"), "Copy address".into()), Do(Ev::RemoveBookmark(url.clone()), "Remove".into())]);
         m
     }

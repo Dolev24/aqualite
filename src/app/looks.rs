@@ -1,10 +1,12 @@
 //! "Theme and colours" on the Settings page: what can be chosen is shown as it looks, not as a list of names.
 //! Each picture is a row of the list box, so the keyboard and screen readers work as everywhere.
-use super::{draw::{fill, fill_round, ring, with_corners}, pages::{matches, Act, Gone, Row}, *};
+use super::{draw::{fill, fill_round, ring, with_corners}, pages::{matches, Act, Badge, Gone, Row}, *};
 use crate::settings::{Settings, CORNERS, OPACITIES};
 
 /// The themes the user saved: a name, and what `write_look` makes of it.
 const FILE: &str = "themes.txt";
+/// What `unfolded` calls the cursors after the first ones.
+const CURSORS: &str = "cursors";
 /// The settings that belong to a theme, next to the four colours.
 const PARTS: [Setting; 4] = [Setting::Theme, Setting::Accent, Setting::Opacity, Setting::Corners];
 
@@ -28,6 +30,10 @@ pub(super) enum Art {
     CursorSize(usize),
     CursorFade(usize),
     Opacity,
+    /// The other cursors.
+    MoreCursors,
+    /// A small button above a list, three on a line.
+    Tool,
 }
 
 impl Art {
@@ -38,7 +44,8 @@ impl Art {
             Art::Accent(_) => (((w + 12) / 68).clamp(4, 11), 62, 0),
             Art::Colour(_, n) => (if w < 620 { 2 } else { n }, 52, 12),
             Art::Reset => Art::Colour(Colour::Back, 4).size(w),
-            Art::Opacity | Art::Save => (1, 52, 12),
+            Art::Opacity | Art::Save | Art::MoreCursors => (1, 52, 12),
+            Art::Tool => (if w < 460 { 1 } else { 3 }, 36, 8),
             Art::CursorSize(_) | Art::CursorFade(_) => (if w < 620 { 2 } else { 4 }, 60, 12),
             Art::Corners(_) | Art::Cursor(_) => (if w < 460 { 1 } else { 3 }, 52, 12),
         }
@@ -137,7 +144,16 @@ impl App {
         if fits(Setting::Cursor) {
             out.push(Row::head("Mouse cursor"));
             let now = self.setting(Setting::Cursor);
+            let (first, open) = (crate::cursor::HEADS[0].0, self.unfolded.contains(&CURSORS));
             for (v, name) in Setting::Cursor.choices() {
+                if v == first && w.is_empty() {
+                    let chosen = if now >= first { format!("Now: {}", Setting::Cursor.choices()[now].1) } else { "Apple style, premium, fun, neon and modern".into() };
+                    let title = if open { "Fewer cursors" } else { "More cursors" };
+                    out.push(Row { right: if open { "open".into() } else { String::new() }, ..row(Art::MoreCursors, title, &chosen, None, Act::Fold(CURSORS)) });
+                    if !open {
+                        break;
+                    }
+                }
                 out.extend(crate::cursor::HEADS.iter().find(|h| h.0 == v).map(|h| Row::head(h.1)));
                 out.push(row(Art::Cursor(v), &name, "Mouse cursor", Some(v == now), Act::Set(Setting::Cursor, v)));
             }
@@ -341,6 +357,21 @@ impl App {
                     self.icon(dc, if art == Art::Save { icons::PLUS } else { icons::UNDO }, th.text, b);
                 }
                 words(b.right + p(10), r.right - p(8));
+            }
+            Art::MoreCursors => {
+                plate(10);
+                words(r.left + p(14), r.right - p(44));
+                self.icon(dc, if row.right.is_empty() { icons::DOWN } else { icons::UP }, th.dim, RECT { left: r.right - p(38), right: r.right - p(12), ..r });
+            }
+            Art::Tool => {
+                plate(8);
+                let icon = match row.badge { Some(Badge::Icon(i)) => i, _ => icons::DOTS };
+                self.icon(dc, icon, th.dim, RECT { left: r.left + p(6), right: r.left + p(34), ..r });
+                let end = r.right - p(if row.opens_menu() { 28 } else { 8 });
+                self.label(dc, &row.title, self.small, th.text, RECT { left: r.left + p(38), right: end, ..r }, DT_LEFT);
+                if row.opens_menu() {
+                    self.icon(dc, icons::DOWN, th.dim, RECT { left: end, right: r.right - p(8), ..r });
+                }
             }
             Art::Corners(v) => {
                 plate(10);

@@ -47,6 +47,12 @@ pub const READER: Icon = Icon("M8 4 L8 13.25 M8 4 C6.5 2.9 4.5 2.6 2 2.75 L2 12 
 pub const TRANSLATE: Icon = Icon("M1.75 3.75 L8.75 3.75 M5.25 2 L5.25 3.75 M7.25 3.75 C6.5 6.5 4.5 8.5 2 9.5 M3.5 5.75 C4.25 7.25 5.75 8.6 7.5 9.25 M7.75 14 L11 6.5 L14.25 14 M8.9 11.5 L13.1 11.5");
 pub const FILE: Icon = Icon("M3.75 1.75 L9 1.75 L12.25 5 L12.25 14.25 L3.75 14.25 Z M9 1.75 L9 5 L12.25 5");
 
+/// Kinds of files.
+pub const PAPER: Icon = Icon("M3.75 1.75 L9 1.75 L12.25 5 L12.25 14.25 L3.75 14.25 Z M9 1.75 L9 5 L12.25 5 M6 8 L10 8 M6 11 L10 11");
+pub const ARCHIVE: Icon = Icon("M2 2.75 L14 2.75 L14 6 L2 6 Z M3 6 L3 13.5 L13 13.5 L13 6 M6.5 8.75 L9.5 8.75");
+pub const MUSIC: Icon = Icon("M5.75 12 L5.75 3.25 L13 2 L13 10.75 M5.75 12 A1.75 10 4 4 0 360 M13 10.75 A9 8.75 4 4 0 360");
+pub const TABLE: Icon = Icon("M2 3 L14 3 L14 13 L2 13 Z M2 6.35 L14 6.35 M2 9.7 L14 9.7 M6.5 3 L6.5 13");
+
 /// A tab with a plus sign, for menus.
 pub const NEW_TAB: Icon = Icon("M2.5 2.5 L13.5 2.5 L13.5 13.5 L2.5 13.5 Z M8 5.25 L8 10.75 M5.25 8 L10.75 8");
 pub const NEW_WINDOW: Icon = Icon("M2 2.75 L14 2.75 L14 13.25 L2 13.25 Z M2 5.5 L14 5.5 M8 7.25 L8 11.5 M5.9 9.4 L10.1 9.4");
