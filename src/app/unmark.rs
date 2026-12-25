@@ -28,6 +28,7 @@ extern "system" fn card_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize
         WM_MOUSEMOVE => push(Input::Mouse(at, false)),
         WM_LBUTTONUP => push(Input::Mouse(at, true)),
         WM_CHAR | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {}
+        WM_ERASEBKGND => return LRESULT(1), // the row covers it all, and Windows would make it white first
         _ => {
             if msg == WM_KILLFOCUS {
                 push(Input::Left(h));

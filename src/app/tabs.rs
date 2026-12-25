@@ -759,6 +759,7 @@ impl App {
             self.apply_sound(id);
         }
         let Some(page) = self.tabs.iter().find(|t| t.id == id).and_then(Tab::page) else { return };
+        page.backdrop_for(if let View::Starting(Some(popup)) = &view { &popup.url } else { &url });
         match view {
             View::Starting(Some(popup)) if self.is_live(popup.opener) => popup.finish(Some(page)),
             // its opener is gone. Only a website may be opened for another page

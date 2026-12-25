@@ -130,6 +130,7 @@ extern "system" fn popup_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usiz
         WM_MOUSEMOVE if wp.0 & 1 != 0 => Input::Drag(x),
         WM_MOUSEWHEEL => Input::Wheel((wp.0 >> 16) as i16 as i32, None),
         WM_CHAR | WM_MOUSEMOVE => return LRESULT(0),
+        WM_ERASEBKGND => return LRESULT(1), // the row covers it all, and Windows would make it white first
         WM_LBUTTONUP => {
             let _ = unsafe { ReleaseCapture() };
             return LRESULT(0);

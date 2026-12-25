@@ -249,11 +249,11 @@ extern "system" fn popup_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 EN_KILLFOCUS => say(h, Input::Left(HWND(lp.0 as _))),
                 _ => {}
             },
-            // a button is filled with this before it is drawn, else in light grey
+            // Windows fills them with this before they are drawn. Nothing for a button, which draws all of itself, or it
+            // flashes; nor for a box while `App` is busy, or it is white for a moment.
             WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
-                if let Some(brush) = read_at(top(h), |a| a.control_colors(HDC(wp.0 as _), true)) {
-                    return LRESULT(brush.0 as isize);
-                }
+                let brush = if msg == WM_CTLCOLORBTN { None } else { read_at(top(h), |a| a.control_colors(HDC(wp.0 as _), true)) };
+                return LRESULT(brush.map_or_else(|| GetStockObject(NULL_BRUSH).0, |b| b.0) as isize);
             }
             _ => {}
         }
@@ -686,7 +686,7 @@ impl App {
                         r = RECT { left: r.left + x, right: r.right - if kind == LINE_BOX { x } else { self.dz(4) }, top: r.top + y, bottom: r.bottom - y };
                     }
                     let text = HSTRING::from(if is_box { self.dark_text(c.what) } else { c.said() });
-                    let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), class, &text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | WINDOW_STYLE(style), r.left + 1, r.top + 1, r.right - r.left, r.bottom - r.top, Some(popup), None, None, None) else { continue };
+                    let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), class, &text, WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | WINDOW_STYLE(style), r.left + 1, r.top + 1, r.right - r.left, r.bottom - r.top, Some(popup), None, None, None) else { continue };
                     let _ = SetWindowSubclass(h, Some(control_proc), 1, kind);
                     SendMessageW(h, WM_SETFONT, Some(WPARAM(self.dark.fonts[0].0 as usize)), Some(LPARAM(0)));
                     if let Some(name) = c.what.said() {
@@ -716,10 +716,10 @@ impl App {
                 let _ = EnableWindow(c.h, !c.off);
             }
         }
-        // in the order of the Tab key
+        // in the order of the Tab key. New ones show only now, or they draw themselves half made.
         let mut after = HWND_TOP;
-        for h in new.controls.iter().flat_map(|c| [label_of(c.h), c.h]).filter(|h| !h.is_invalid()) {
-            let _ = unsafe { SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        for (h, show) in new.controls.iter().flat_map(|c| [(label_of(c.h), SET_WINDOW_POS_FLAGS(0)), (c.h, SWP_SHOWWINDOW)]).filter(|h| !h.0.is_invalid()) {
+            let _ = unsafe { SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | show) };
             after = h;
         }
         self.dark.layout = new;

@@ -602,8 +602,12 @@ impl Page {
 
     /// What shows until a page has drawn something: no white flash. And behind a page that has no colour of its own.
     pub fn backdrop(&self) {
-        let url = self.address();
-        self.stand_on(self.is_dark(&url) && with(|p| p.theme(&url)["mode"] == 1));
+        self.backdrop_for(&self.address());
+    }
+
+    /// For a page that is about to open: a new tab has no address yet, and would be white until then.
+    pub fn backdrop_for(&self, url: &str) {
+        self.stand_on(self.is_dark(url) && with(|p| p.theme(url)["mode"] == 1));
     }
 
     fn stand_on(&self, dark: bool) {

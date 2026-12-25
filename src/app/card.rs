@@ -85,6 +85,7 @@ extern "system" fn card_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize
                 SetWindowLongPtrW(h, WINDOW_LONG_PTR_INDEX(0), 1); // the answer to the message
                 1
             }
+            WM_CTLCOLORBTN => GetStockObject(NULL_BRUSH).0 as isize, // as in the window itself
             WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => read_at(s.hwnd, |a| {
                 let (dc, id) = (HDC(wp.0 as _), GetDlgCtrlID(HWND(lp.0 as _)));
                 let brush = a.control_colors(dc, id == EDIT);

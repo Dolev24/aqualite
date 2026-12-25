@@ -188,7 +188,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 push(Ev::Repaint);
             }
             WM_COMMAND if (wp.0 >> 16) as u32 == EN_CHANGE => {
-                let _ = InvalidateRect(Some(HWND(lp.0 as _)), None, true); // the hint comes or goes
+                // only when the hint comes or goes: the box draws each letter itself, and wiped first it flashes
+                let text = (GetWindowTextLengthW(HWND(lp.0 as _)) > 0) as isize;
+                if SetWindowLongPtrW(HWND(lp.0 as _), GWLP_USERDATA, text) != text {
+                    let _ = InvalidateRect(Some(HWND(lp.0 as _)), None, true);
+                }
                 push(Ev::Filter(HWND(lp.0 as _)));
             }
             WM_RBUTTONUP => push(Ev::RightClick(point(lp))),
@@ -300,7 +304,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let dpi = GetDpiForWindow(hwnd) as i32;
                 (*(lp.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 480 * dpi / 96, y: 320 * dpi / 96 };
             }
-            WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            // a button is filled with this before it is drawn, else in light grey; ours cover all of it
+            WM_CTLCOLORBTN => return LRESULT(GetStockObject(NULL_BRUSH).0 as isize),
+            // the last one is what an extension's pop-up stands on
+            WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC => {
                 if let Some(brush) = read_at(hwnd, |a| a.control_colors(HDC(wp.0 as _), msg == WM_CTLCOLOREDIT)) {
                     return LRESULT(brush.0 as isize);
                 }
@@ -400,14 +407,51 @@ extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: us
     }
 }
 
+/// The list under the address bar. Its rows cover it all, and Windows would make it white before each letter.
+extern "system" fn drop_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    if msg == WM_ERASEBKGND { LRESULT(1) } else { unsafe { DefSubclassProc(hwnd, msg, wp, lp) } }
+}
+
+/// The box draws itself on a picture, which then goes to the screen in one go.
+unsafe fn paint_edit(hwnd: HWND) -> LRESULT {
+    unsafe {
+        let (mut ps, mut r) = (PAINTSTRUCT::default(), RECT::default());
+        let screen = BeginPaint(hwnd, &mut ps);
+        let _ = GetClientRect(hwnd, &mut r);
+        let dc = CreateCompatibleDC(Some(screen));
+        let bmp = CreateCompatibleBitmap(screen, r.right, r.bottom);
+        let old = SelectObject(dc, bmp.into());
+        let brush = SendMessageW(top(hwnd), WM_CTLCOLOREDIT, Some(WPARAM(dc.0 as usize)), Some(LPARAM(hwnd.0 as isize)));
+        FillRect(dc, &r, HBRUSH(brush.0 as _));
+        DefSubclassProc(hwnd, WM_PRINTCLIENT, WPARAM(dc.0 as usize), LPARAM(PRF_CLIENT as isize));
+        let _ = BitBlt(screen, 0, 0, r.right, r.bottom, Some(dc), 0, 0, SRCCOPY);
+        SelectObject(dc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(dc);
+        let _ = EndPaint(hwnd, &ps);
+    }
+    LRESULT(0)
+}
+
 /// The address bar and the search box: an empty one says what it is for.
 extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
     unsafe {
-        let done = DefSubclassProc(hwnd, msg, wp, lp);
+        // The box wipes its line before it writes the new text. So it keeps still for a letter, and paints off screen after it.
+        if matches!(msg, WM_CHAR | WM_KEYDOWN | WM_SETTEXT | EM_SETSEL) && IsWindowVisible(hwnd).as_bool() {
+            DefWindowProcW(hwnd, WM_SETREDRAW, WPARAM(0), LPARAM(0));
+            let done = DefSubclassProc(hwnd, msg, wp, lp);
+            DefWindowProcW(hwnd, WM_SETREDRAW, WPARAM(1), LPARAM(0));
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            return done;
+        }
+        if msg == WM_ERASEBKGND {
+            return LRESULT(1);
+        }
+        let done = if msg == WM_PAINT { paint_edit(hwnd) } else { DefSubclassProc(hwnd, msg, wp, lp) };
         match msg {
             WM_PAINT if GetWindowTextLengthW(hwnd) == 0 || GetFocus() != hwnd => drop(read_at(top(hwnd), |a| a.draw_hint(hwnd))),
             // these draw without a WM_PAINT, over the hint
-            WM_SETTEXT | WM_SETFOCUS | WM_KILLFOCUS => drop(InvalidateRect(Some(hwnd), None, true)),
+            WM_SETFOCUS | WM_KILLFOCUS => drop(InvalidateRect(Some(hwnd), None, false)),
             _ => {}
         }
         done
@@ -644,6 +688,7 @@ pub fn make_window(bare: bool) -> Result<HWND> {
             let _ = SetWindowSubclass(list, Some(list_proc), 0, 0);
             let scroll_bar = child(w!("SCROLLBAR"), SBS_VERT)?;
             let drop = child(w!("LISTBOX"), LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_BORDER.0 as i32)?;
+            let _ = SetWindowSubclass(drop, Some(drop_proc), 0, 0);
             let notice = child(w!("BUTTON"), BS_OWNERDRAW)?;
             let panel_box = child(w!("STATIC"), WS_CLIPCHILDREN.0 as i32)?;
             let tip = CreateWindowExW(
