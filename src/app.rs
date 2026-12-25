@@ -307,6 +307,7 @@ pub enum Ev {
     LiveTexts(u32, String),
     /// Whether it is the language of the page, and which.
     LiveAs(bool, &'static str),
+    LiveAlways(&'static str),
     LiveOff(u32),
     LiveMenu,
     Wallpaper(String),
@@ -529,6 +530,8 @@ struct Tab {
     offers: (bool, bool),
     /// Shown in another language.
     live: Option<live::Live>,
+    /// The site that the user wants to read as it is, and its language.
+    original: Option<(String, String)>,
     /// The address its page is loading out of sight, for an empty tab whose user is still typing it. Empty: none yet.
     ahead: Option<String>,
 }
@@ -1044,6 +1047,7 @@ impl App {
                 }
                 self.look_alike(id);
                 self.ask_offers(id);
+                self.live_auto(id);
                 self.remember_visit(id);
             }
             Ev::Failed(id, _) if id == self.engine.id => self.engine_failed(),
@@ -1582,6 +1586,7 @@ impl App {
             Ev::Parsed(id) => self.live_next(id),
             Ev::LiveTexts(id, word) => self.live_texts(id, &word),
             Ev::LiveAs(page, lang) => self.live_as(page, lang),
+            Ev::LiveAlways(lang) => self.live_always(lang),
             Ev::LiveOff(id) => self.live_off(id),
             Ev::LiveMenu => {
                 let items = self.live_items();

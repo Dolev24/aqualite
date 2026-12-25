@@ -101,6 +101,11 @@ def close(p):
     return p.wait(20)
 
 
+def login(page):
+    # the page is a blank one for a moment, which keeps no cookies
+    assert until(lambda: js(AT + page, 'document.cookie="who=me";document.cookie') == '"who=me"'), 'no cookie'
+
+
 def fresh(page, *args):
     if os.path.exists(os.path.join(out, 'tabs.txt')):
         os.remove(os.path.join(out, 'tabs.txt'))
@@ -160,8 +165,7 @@ try:
     command('New tab with a temporary login')
     time.sleep(1.5)
     go(AT + 'brief')
-    until(lambda: 'brief' in pages())
-    js(AT + 'brief', 'document.cookie="who=me"')
+    login('brief')
     js(AT + 'typed', f'location.href="{AT}file.bin"')
     check('a download runs', until(lambda: os.listdir(FILES)))
     time.sleep(.5)
@@ -203,7 +207,7 @@ try:
     # private windows alone
     window.kind = 'private '
     p = fresh('secret', '--private')
-    js(AT + 'secret', 'document.cookie="who=me"')
+    login('secret')
     old = engine()
     from_menu()
     said = answer(False, 6)

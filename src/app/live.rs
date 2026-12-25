@@ -26,6 +26,8 @@ pub(super) struct Live {
     busy: bool,
     /// The user has read what is going on.
     told: bool,
+    /// Nobody asked: only when the page turns out to be in a language that is always translated.
+    pub auto: bool,
 }
 
 impl Live {
@@ -49,6 +51,13 @@ impl Engine {
     pub fn new() -> Self {
         Self { id: web::PANELS + next_id(), view: View::None, waiting: vec![], busy: false, fed: false, used: Instant::now() }
     }
+}
+
+/// The setting with the languages that are translated without being asked, with spaces between them.
+const ALWAYS: &str = "always";
+
+fn always(list: &str, lang: &str) -> bool {
+    !lang.is_empty() && list.split(' ').any(|l| l == lang)
 }
 
 fn site(url: &str) -> &str {
@@ -77,9 +86,25 @@ impl App {
 
     fn live_start(&mut self, id: u32, how: Live) {
         let Some(t) = self.tab(id) else { return };
-        t.live = Some(Live { n: next_id(), site: site(&t.url).into(), on: false, busy: false, ..how });
+        let site = site(&t.url).to_string();
+        t.original.take_if(|o| o.0 == site);
+        t.live = Some(Live { n: next_id(), site, on: false, busy: false, ..how });
         self.live_ask(id);
         self.layout();
+    }
+
+    /// Look whether this page is in a language that is always translated. Not where the user went back to the original.
+    pub(super) fn live_auto(&mut self, id: u32) {
+        if self.store.text(ALWAYS).is_empty() {
+            return;
+        }
+        let Some(t) = self.tab(id).filter(|t| t.is_site()) else { return };
+        match &t.live {
+            // it had no text yet
+            Some(l) if l.auto => self.live_ask(id),
+            None if t.original.as_ref().is_none_or(|o| o.0 != site(&t.url)) => self.live_start(id, Live { auto: true, told: true, ..Live::default() }),
+            _ => {}
+        }
     }
 
     /// Ask the page for some of its text, unless its language is known.
@@ -95,7 +120,9 @@ impl App {
 
     pub(super) fn live_off(&mut self, id: u32) {
         let Some(t) = self.tab(id) else { return };
-        t.live = None;
+        if let Some(l) = t.live.take() {
+            t.original = Some((l.site, l.from));
+        }
         if let Some(p) = t.page() {
             p.run(translate::BACK);
         }
@@ -121,7 +148,18 @@ impl App {
 
     pub(super) fn live_language(&mut self, id: u32, n: u32, from: &str) {
         let (chosen, windows) = (self.store.text("translate").to_string(), locale());
-        let Some(l) = self.live_in(id, n) else { return };
+        let always = always(self.store.text(ALWAYS), from) && translate::target("", &chosen, &windows) != Some(from);
+        let Some(l) = self.live_in(id, n).filter(|l| !l.on) else { return };
+        if l.auto {
+            if from.is_empty() {
+                return; // perhaps once it has loaded
+            }
+            if !always {
+                self.tab(id).unwrap().live = None;
+                return;
+            }
+            l.auto = false;
+        }
         let first = l.to.is_empty();
         if first {
             l.to = translate::target(from, &chosen, &windows).unwrap_or_default().into();
@@ -186,15 +224,24 @@ impl App {
     /// A new document in this tab has its text: go on when it is still the same site.
     pub(super) fn live_next(&mut self, id: u32) {
         let Some(t) = self.tab(id) else { return };
-        let Some(l) = t.live.take() else { return };
-        if l.site == site(&t.url) && !l.to.is_empty() { self.live_start(id, l) } else { self.layout() }
+        match t.live.take() {
+            Some(l) if l.site == site(&t.url) && !l.to.is_empty() => return self.live_start(id, l),
+            Some(_) => self.layout(),
+            None => {}
+        }
+        self.live_auto(id);
     }
 
     /// Back brought a page as it was, perhaps in the other state.
     pub(super) fn live_back(&mut self, id: u32) {
         match self.tab(id) {
             Some(t) if t.live.is_some() => self.live_next(id),
-            Some(t) => if let Some(p) = t.page() { p.run(translate::BACK) },
+            Some(t) => {
+                if let Some(p) = t.page() {
+                    p.run(translate::BACK);
+                }
+                self.live_auto(id);
+            }
             None => {}
         }
     }
@@ -298,18 +345,36 @@ impl App {
         self.live_start(id, how);
     }
 
+    /// From the menu: always translate this language, or no longer. The page itself comes along when it is still the original.
+    pub(super) fn live_always(&mut self, lang: &'static str) {
+        let had = always(self.store.text(ALWAYS), lang);
+        let mut list: Vec<&str> = self.store.text(ALWAYS).split(' ').filter(|l| !l.is_empty() && *l != lang).collect();
+        if !had {
+            list.push(lang);
+        }
+        let list = list.join(" ");
+        self.store.set_text(ALWAYS, &list);
+        if !had && self.front().is_some_and(|t| t.live.as_ref().is_none_or(|l| !l.wanted())) {
+            self.translate_page();
+        }
+    }
+
     pub(super) fn live_items(&self) -> Vec<Item> {
         let Some(t) = self.front() else { return vec![] };
-        let (from, to) = t.live.as_ref().map_or(("", ""), |l| (&l.from, &l.to));
+        let original = t.original.as_ref().filter(|o| o.0 == site(&t.url)).map_or("", |o| &o.1);
+        let (from, to) = t.live.as_ref().map_or((original, ""), |l| (&l.from, &l.to));
         let to = if to.is_empty() { translate::target(from, self.store.text("translate"), &locale()).unwrap_or_default() } else { to };
         let mut all: Vec<(String, &'static str)> = LANGS.iter().map(|l| (translate::name(l), *l)).collect();
         all.sort();
         let list = |page: bool, now: &str| all.iter().map(|(name, l)| Item::Tick(Ev::LiveAs(page, l), name.clone(), *l == now)).collect();
         let label = |what: &str, l: &str| if l.is_empty() { what.to_string() } else { format!("{what}: {}", translate::name(l)) };
-        vec![
-            self.cmd(Action::Translate), Item::Line, Item::More(label("Translate to", to), list(false, to)), Item::More(label("Page is in", from), list(true, from)), Item::Line,
-            Item::Do(Ev::OpenAt(tools::translate_url(&t.url, &language()), How::Tab), "Open in Google Translate".into()),
-        ]
+        let mut items = vec![self.cmd(Action::Translate), Item::Line, Item::More(label("Translate to", to), list(false, to)), Item::More(label("Page is in", from), list(true, from))];
+        // not for the language that everything is translated into
+        if let Some(l) = translate::known(from).filter(|l| translate::target("", self.store.text("translate"), &locale()) != Some(l)) {
+            items.push(Item::Tick(Ev::LiveAlways(l), format!("Always translate {}", translate::name(l)), always(self.store.text(ALWAYS), l)));
+        }
+        items.extend([Item::Line, Item::Do(Ev::OpenAt(tools::translate_url(&t.url, &language()), How::Tab), "Open in Google Translate".into())]);
+        items
     }
 }
 
@@ -317,6 +382,12 @@ impl App {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn always_translated() {
+        assert!(always("es zh-Hant", "es") && always("es zh-Hant", "zh-Hant"));
+        assert!(!always("es zh-Hant", "zh-Hans") && !always("", "") && !always("es  de", ""));
+    }
 
     #[test]
     fn what_pages_ask() {

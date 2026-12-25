@@ -1,7 +1,7 @@
-"""python page.py path\\to\\aqualite.exe   Translates whole pages in place: what is there, what comes later, links, Back, Hebrew.
+"""python page.py path\\to\\aqualite.exe   Translates whole pages in place: what is there, what comes later, links, Back, Hebrew, languages that are always translated.
 Downloads small language models from Mozilla the first time. Its parts run at once, on a desktop of their own (a menu shows on the screen)."""
 import atexit, http.server, json, os, re, shutil, subprocess, sys, tempfile, threading, time
-PARTS = ('live', 'moves', 'hebrew', 'choice')
+PARTS = ('live', 'moves', 'hebrew', 'choice', 'always')
 if len(sys.argv) < 3:
     runs = [(n, subprocess.Popen([sys.executable, '-X', 'utf8', __file__, sys.argv[1], n], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf8')) for n in PARTS]
     said = [(n, r.communicate()[0], r.returncode) for n, r in runs]
@@ -24,7 +24,9 @@ DE = '''<p id=a>Die Regierung hat gestern beschlossen, die Steuern um fünf Proz
 <p id=e contenteditable>Mein eigener Entwurf bleibt so, wie er ist.</p><pre id=c>der Code bleibt</pre><input id=i placeholder="Hier den Namen eingeben">
 <p id=v>Das <a href="/x">große</a>, <a href="/y">alte Haus</a> hat er <a href="/z">gestern</a>, wie <a href="/w">versprochen</a>, endlich <a href="/q">verkauft</a>.</p><p id=t>0</p><p id=u>https://beispiel.de/das-ist-die-adresse</p><div id=late></div><div style="height:6000px"></div><p id=far>Ganz unten steht noch ein Satz über das Wetter.</p>'''
 PAGES = {'/': ('de', DE), '/zwei': ('de', '<p id=a>Das ist die zweite Seite, und auch sie wird sofort übersetzt.</p>'),
-         '/en': ('en', '<p id=a>This page is in English already, so nothing at all has to happen here today.</p>')}
+         '/en': ('en', '<p id=a>This page is in English already, so nothing at all has to happen here today.</p>'),
+         '/bare': ('', '<p id=a>Diese Seite sagt nicht, in welcher Sprache sie geschrieben ist, aber man kann es lesen.</p>'),
+         '/late': ('', '<p id=a></p><script>setTimeout(()=>a.textContent="Dieser Satz ist erst später auf die Seite gekommen, als sie schon da war.",400)</script><img src="/slow">')}
 
 
 class Site(http.server.BaseHTTPRequestHandler):
@@ -32,9 +34,12 @@ class Site(http.server.BaseHTTPRequestHandler):
         lang, body = PAGES.get(self.path, ('', ''))
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
-        self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; require-trusted-types-for 'script'")  # as strict as pages get
+        if self.path != '/late':
+            self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; require-trusted-types-for 'script'")  # as strict as pages get
         self.end_headers()
         self.wfile.write(f'<!doctype html><html lang="{lang}"><title>t</title><body>{body}'.encode())
+        if self.path == '/slow':
+            time.sleep(1.5)
 
     def log_message(self, *a):
         pass
@@ -140,6 +145,65 @@ elif part == 'moves':
     key(13)
     until("window.S?.querySelector('[role=status]').textContent??''", lambda v: 'code' in v.lower() and 'der' not in v)
     until(words('late'), lambda v: 'morning' in v.lower())
+elif part == 'always':
+    OTHER = AT.replace('127.0.0.1', 'localhost')  # another site
+    def tick():
+        button(0x204), button(0x205)
+        time.sleep(.7)
+        shot(os.path.join(out, 'menu.png'))
+        for k in [0x28] * 4 + [13]:
+            key(k)
+            time.sleep(.06)
+    def saved():
+        with open(os.path.join(out, 'settings.txt'), encoding='utf8') as f:
+            return [l for l in f.read().splitlines() if l.startswith('always')]
+    def visit(address, good):
+        global AT
+        AT = address.rsplit('/', 1)[0]
+        go(address)
+        until(words('a'), good, page='/' + address.rsplit('/', 1)[1])
+    german = lambda v: 'zweite' in v or 'Regierung' in v
+    HOME = AT
+    until(words('a'), lambda v: 'government' in v)
+    visit(OTHER + '/zwei', german)
+    time.sleep(2)
+    assert german(ask(words('a'), '/zwei')), 'translated without being asked'
+    visit(HOME + '/', german)
+    button()
+    until(words('a'), lambda v: 'government' in v)
+    tick()
+    time.sleep(.5)
+    assert saved() == ['always\tde'], saved()
+    visit(OTHER + '/zwei', lambda v: 'second' in v)
+    visit(HOME + '/bare', lambda v: 'language' in v)
+    visit(OTHER + '/en', lambda v: 'already' in v)
+    time.sleep(1.5)
+    assert ask("window[Symbol.for('aqualite.page')]===undefined", '/en') is True
+    shot(os.path.join(out, 'english.png'))
+    ask("history.back();0", '/en')
+    AT = HOME
+    until(words('a'), lambda v: 'language' in v, page='/bare')
+    # the original stays for this site in this tab, not for others
+    visit(HOME + '/', lambda v: 'government' in v)
+    button()
+    until(words('a'), german)
+    ask("l.click();0")
+    until(words('a'), german, page='/zwei')
+    time.sleep(2)
+    assert german(ask(words('a'), '/zwei')), 'the original did not stay'
+    visit(OTHER + '/zwei', lambda v: 'second' in v)
+    # text that comes while the page loads
+    visit(OTHER + '/late', lambda v: 'later' in v)
+    assert stop(p) == 0
+    AT = HOME
+    p = start(HOME + '/')
+    until(words('a'), lambda v: 'government' in v)
+    tick()
+    time.sleep(.5)
+    assert saved() in ([], ['always\t']), saved()
+    visit(OTHER + '/zwei', german)
+    time.sleep(2)
+    assert german(ask(words('a'), '/zwei')), 'still translated'
 elif part == 'choice':
     def choose(row, lang):
         """In the menu of the button: 2 is the language to read it in, 3 that of the page. `lang` is its place in the list."""

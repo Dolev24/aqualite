@@ -46,7 +46,7 @@ impl App {
             id, kind, view: View::None, url, title: String::new(), name: String::new(), icon: HICON::default(), loading: false, can_back: false, can_forward: false,
             last_used: Instant::now(), suspended: false, unsaved: false, typed: Typed::Nothing, closing: false, opener: 0, trail: vec![], scroll: 0,
             visited: String::new(), waiting: false, player: false, volume: 0.5, sound: Volume::default(), site_muted: false, jar: 0, pinned: false, group,
-            zoom: 1., speed: 1., insecure: None, picking: false, offers: (false, false), live: None, ahead: None,
+            zoom: 1., speed: 1., insecure: None, picking: false, offers: (false, false), live: None, original: None, ahead: None,
         });
         id
     }

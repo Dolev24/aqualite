@@ -386,7 +386,7 @@ impl App {
             out.push((Part::Zoom, RECT { left: right - p(48), right, top: f.top + p(1), bottom: f.bottom - p(1) }));
             right -= p(52);
         }
-        for (part, on) in [(Part::Translate, tab.offers.1 || tab.live.is_some()), (Part::Reader, tab.offers.0)] {
+        for (part, on) in [(Part::Translate, tab.offers.1 || tab.live.as_ref().is_some_and(|l| !l.auto)), (Part::Reader, tab.offers.0)] {
             if web && on && f.right - f.left > p(300) && self.wants(part) {
                 out.push((part, RECT { left: right - p(30), right, top: f.top + p(1), bottom: f.bottom - p(1) }));
                 right -= p(32);
