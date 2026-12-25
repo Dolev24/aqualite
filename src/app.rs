@@ -1269,7 +1269,16 @@ impl App {
             }
             Ev::DropClick(p) => {
                 if let Some(i) = self.drop_at(p) {
-                    self.open_drop(i);
+                    if self.on_cross(i, p) {
+                        self.select_drop(i);
+                        self.forget_drop();
+                        // the next one moves up under the mouse, and shows its cross
+                        if self.drops.get(i).is_some_and(|r| r.gone.is_some()) {
+                            self.select_drop(i);
+                        }
+                    } else {
+                        self.open_drop(i);
+                    }
                 }
             }
             Ev::Filter(h) if h == self.find && self.front().is_some_and(|t| t.kind != Kind::Notes) => self.fill_list(),

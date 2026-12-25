@@ -57,7 +57,7 @@ def clear():
 
 def rows():
     """What the list under the address bar says, or nothing while it is hidden."""
-    drop = [c for c in children(name='ListBox') if u.GetWindowLongW(C.c_void_p(c), -16) & 0x800000][0]
+    drop = [c for c in children(name='ListBox') if text(c) == 'Suggestions'][0]
     if not u.IsWindowVisible(C.c_void_p(drop)):
         return []
     found = []

@@ -1,5 +1,5 @@
 //! Drawing the window, the rows of our own pages and the notice at the bottom.
-use super::{icons::Icon, pages::{Act, Badge, Gone}, *};
+use super::{icons::Icon, pages::{Act, Badge, DROP_CROSS, DROP_ROUND, Gone}, *};
 use crate::settings::{CORNERS, OPACITIES};
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use windows::Win32::{
@@ -192,8 +192,8 @@ impl App {
             for h in [self.edit, self.find, self.list, self.drop] {
                 SendMessageW(h, WM_SETFONT, Some(WPARAM(self.font.0 as usize)), Some(LPARAM(1)));
             }
-            for h in [self.list, self.drop] {
-                SendMessageW(h, LB_SETITEMHEIGHT, None, Some(LPARAM(self.tx(48).min(255) as isize)));
+            for (h, high) in [(self.list, self.tx(48)), (self.drop, self.drop_h())] {
+                SendMessageW(h, LB_SETITEMHEIGHT, None, Some(LPARAM(high.min(255) as isize)));
             }
         }
         self.measure_bar();
@@ -426,12 +426,15 @@ impl App {
                 if unsafe { GetFocus() } == self.edit {
                     ring(dc, r, round, p(2), th.accent_text);
                 }
+                if !tab.is_site() {
+                    self.icon(dc, icons::SEARCH, th.dim, RECT { left: r.left + p(4), right: r.left + p(32), ..r });
+                }
             }
             Part::Site => {
                 back();
                 let warn = self.warns(tab);
                 let color = if warn { th.text } else { th.dim };
-                let which = if warn { icons::WARNING } else if tab.url.starts_with("http") { icons::SLIDERS } else { icons::FILE };
+                let which = if warn { icons::WARNING } else if self.typing() || self.words_of(&tab.url).is_some() { icons::SEARCH } else if tab.url.starts_with("http") { icons::SLIDERS } else { icons::FILE };
                 self.icon(dc, which, color, RECT { right: r.left + p(28), ..r });
                 if warn {
                     self.label(dc, "Not secure", self.tab, color, RECT { left: r.left + p(28), right: r.right - p(4), ..r }, DT_LEFT);
@@ -672,7 +675,59 @@ impl App {
         }
         let Some(row) = self.drops.get(d.itemID as usize) else { return };
         let hot = d.itemState.0 & ODS_SELECTED.0 != 0 || row.enter && !self.has_drop();
-        self.off_screen(d, |dc, all| self.draw_row_on(dc, row, all, hot, false, None));
+        self.off_screen(d, |dc, all| self.draw_drop(dc, row, all, hot, d.itemID == 0, d.itemID as usize + 1 == self.drops.len()));
+    }
+
+    /// A suggestion, all on one line: icon and words stand right under those of the address bar.
+    fn draw_drop(&self, dc: HDC, row: &Row, r: RECT, hot: bool, first: bool, last: bool) {
+        let (th, p) = (self.theme, |v| self.px(v));
+        // each row draws its part of the line around the whole list
+        let all = RECT { top: if first { r.top } else { r.top - p(20) }, bottom: if last { r.bottom } else { r.bottom + p(20) }, ..r };
+        ring(dc, all, p(DROP_ROUND), p(1), th.control);
+        if hot {
+            fill_round(dc, RECT { left: r.left + p(4), top: r.top + p(3), right: r.right - p(4), bottom: r.bottom - p(3) }, p(8), th.hover);
+        }
+        let at = RECT { left: r.left + p(4), right: r.left + p(32), ..r };
+        match &row.badge {
+            Some(Badge::Letter(c)) => match self.face(if let Act::Open(url) = &row.act { short(url) } else { &row.note }, p(18)) {
+                Some(face) => self.draw_face(dc, face, at.left + p(5), (r.top + r.bottom - p(18)) / 2),
+                None => {
+                    let top = (r.top + r.bottom - p(22)) / 2;
+                    let plate = RECT { left: at.left + p(3), top, right: at.left + p(25), bottom: top + p(22) };
+                    fill_round(dc, plate, p(6), th.control);
+                    self.label(dc, c.encode_utf8(&mut [0; 4]), self.tab, th.text, plate, DT_CENTER);
+                }
+            },
+            Some(Badge::Icon(i)) => self.icon(dc, *i, if hot { th.text } else { th.dim }, at),
+            None => {}
+        }
+        let mut right = r.right - p(16);
+        if row.gone.is_some() {
+            right = r.right - p(DROP_CROSS);
+            if hot {
+                self.icon(dc, icons::CLOSE, th.text, RECT { left: right, right: r.right - p(4), ..r });
+            }
+        }
+        let mut left = r.left + p(40);
+        if !row.right.is_empty() {
+            let w = self.width_of(&row.right, self.small).min((right - left) / 2);
+            self.label(dc, &row.right, self.small, th.dim, RECT { left: right - w, right, ..r }, DT_RIGHT);
+            right -= w + p(16);
+        }
+        // the words in front that were typed already are paler, so what is new stands out
+        let (typed, rest) = row.title.split_at(row.known.unwrap_or(0));
+        let (typed, rest) = if right_to_left(typed) || right_to_left(rest) { ("", row.title.as_str()) } else { (typed, rest) };
+        for (part, color) in [(typed, th.dim), (rest, th.text)] {
+            self.label(dc, part, self.font, color, RECT { left: left.min(right), right, ..r }, DT_LEFT);
+            left += self.text_width(part);
+        }
+        // a whole column of "Search with Google" says nothing new
+        if row.known.is_none() || hot {
+            left += p(12);
+            if right - left > p(60) {
+                self.label(dc, &row.note, self.small, th.dim, RECT { left, right, ..r }, DT_LEFT);
+            }
+        }
     }
 
     /// Draw a row off screen first, so a half-drawn one is never on the screen.

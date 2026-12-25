@@ -9,9 +9,9 @@ use windows::Win32::{
 use windows::core::HSTRING;
 
 /// In the settings; what comes after the first is `CURSORS`. The place is what is kept, so new ones go at the end.
-pub const NAMES: &[&str] = &["Like Windows", "Black", "White", "Accent colour", "Ring", "Cross", "Mac", "Mac, white", "iPad", "Gold", "Silver", "Rose gold", "Midnight", "Emerald", "Glass", "Cat paw", "Rocket", "Pencil", "Heart", "Pizza", "Sword", "Carrot", "Lightning", "Star", "Neon", "Pixels", "Sunset", "Drop", "Laser dot", "Highlighter"];
+pub const NAMES: &[&str] = &["Like Windows", "Black", "White", "Accent colour", "Ring", "Cross", "Mac", "Mac, white", "iPad", "Gold", "Silver", "Rose gold", "Midnight", "Emerald", "Glass", "Cat paw", "Rocket", "Pencil", "Heart", "Pizza", "Sword", "Carrot", "Lightning", "Star", "Neon", "Pixels", "Sunset", "Drop", "Laser dot", "Highlighter", "Prism", "Aurora", "Magenta", "Ice blue", "Red", "Orange", "Violet", "Lime", "Moonlight", "Material", "Fluent", "Graphite", "Candy", "Mint", "Fire"];
 /// Where a new heading begins in Settings.
-pub const HEADS: [(usize, &str); 4] = [(6, "Apple style"), (9, "Premium"), (15, "Fun"), (24, "More")];
+pub const HEADS: [(usize, &str); 6] = [(6, "Apple style"), (9, "Premium"), (15, "Fun"), (24, "More"), (30, "Neon"), (39, "Modern")];
 
 /// A shape on a square of 24 by 24, in the letters of `Icon` without A and F, which makes it a path for SVG too.
 struct Shape {
@@ -31,18 +31,24 @@ struct Cursor {
     link: &'static Shape,
     /// From the top to the bottom, 0xAARRGGBB.
     fill: [u32; 2],
-    /// The line around it.
-    edge: u32,
+    /// The line around it, in the same way.
+    edge: [u32; 2],
     /// With a shadow.
     soft: bool,
+    /// The line shines.
+    glow: bool,
 }
 
 const fn plain(arrow: &'static Shape, link: &'static Shape, color: u32) -> Cursor {
-    Cursor { arrow, link, fill: [color, color], edge: edge(color), soft: false }
+    Cursor { arrow, link, fill: [color, color], edge: [edge(color); 2], soft: false, glow: false }
 }
 
 const fn soft(arrow: &'static Shape, fill: [u32; 2], edge: u32) -> Cursor {
-    Cursor { arrow, link: &HAND, fill, edge, soft: true }
+    Cursor { arrow, link: &HAND, fill, edge: [edge; 2], soft: true, glow: false }
+}
+
+const fn neon(fill: [u32; 2], edge: [u32; 2]) -> Cursor {
+    Cursor { arrow: &DART, link: &HAND, fill, edge, soft: false, glow: true }
 }
 
 /// How large the square is at 100% scaling.
@@ -98,9 +104,11 @@ const BIG_LASER: Shape = Shape { path: "M18 12 C18 15.3 15.3 18 12 18 C8.7 18 6 
 const LAMP: Shape = Shape { path: "M22.4 12 C22.4 17.7 17.7 22.4 12 22.4 C6.3 22.4 1.6 17.7 1.6 12 C1.6 6.3 6.3 1.6 12 1.6 C17.7 1.6 22.4 6.3 22.4 12 Z", lines: "", tip: (12, 12), more: &[("M14 12 C14 13.1 13.1 14 12 14 C10.9 14 10 13.1 10 12 C10 10.9 10.9 10 12 10 C13.1 10 14 10.9 14 12 Z", 0xff111214)] };
 const SMALL_LAMP: Shape = Shape { path: "M19.4 12 C19.4 16.1 16.1 19.4 12 19.4 C7.9 19.4 4.6 16.1 4.6 12 C4.6 7.9 7.9 4.6 12 4.6 C16.1 4.6 19.4 7.9 19.4 12 Z", lines: "", tip: (12, 12), more: &[("M14 12 C14 13.1 13.1 14 12 14 C10.9 14 10 13.1 10 12 C10 10.9 10.9 10 12 10 C13.1 10 14 10.9 14 12 Z", 0xff111214)] };
 
+const DART: Shape = Shape { path: "M4.6 3.4 L18.8 14 L11.6 14.6 L6.6 20.2 Z", lines: "M4.6 3.4 L11.6 14.6", tip: (4, 3), more: &[("M4.6 3.4 L18.8 14 L11.6 14.6 Z", 0x28ffffff)] };
+const TRIANGLE: Shape = Shape { path: "M4.8 3.2 C4.6 2.6 5.2 2.2 5.7 2.6 L18.2 12.6 C18.8 13.2 18.5 14 17.7 14 L12 14.4 L8.3 19 C7.8 19.6 7 19.4 6.8 18.6 Z", lines: "", tip: (5, 3), more: &[] };
 /// Stands for the accent colour of the window.
 const ACCENT: u32 = 0;
-const CURSORS: [Cursor; 29] = [
+const CURSORS: [Cursor; 44] = [
     plain(&ARROW, &HAND, 0xff111214),
     plain(&ARROW, &HAND, 0xffffffff),
     plain(&WEDGE, &HAND, ACCENT),
@@ -108,7 +116,7 @@ const CURSORS: [Cursor; 29] = [
     plain(&CROSS, &HAND, 0xff111214),
     soft(&MAC, [0xff000000, 0xff000000], 0xffffffff),
     soft(&MAC, [0xffffffff, 0xffffffff], 0xff000000),
-    Cursor { arrow: &DOT, link: &BIG_DOT, fill: [0xa08e8e93, 0xa08e8e93], edge: 0x60ffffff, soft: false },
+    Cursor { arrow: &DOT, link: &BIG_DOT, fill: [0xa08e8e93, 0xa08e8e93], edge: [0x60ffffff; 2], soft: false, glow: false },
     soft(&FACET, [0xfff9dc7c, 0xffb8811f], 0xff4a3208),
     soft(&FACET, [0xfff7f8fa, 0xff9aa1ab], 0xff33383f),
     soft(&FACET, [0xfff9cfc3, 0xffb76e79], 0xff4b2229),
@@ -116,7 +124,7 @@ const CURSORS: [Cursor; 29] = [
     soft(&FACET, [0xff4fd59a, 0xff04633f], 0xffffffff),
     soft(&WEDGE, [0xc0ffffff, 0x50a9c8ff], 0xff2a3a55),
     plain(&PAW, &HAND, 0xfff08bab),
-    Cursor { edge: 0xff26282c, ..plain(&ROCKET, &HAND, 0xffe5383b) },
+    Cursor { edge: [0xff26282c; 2], ..plain(&ROCKET, &HAND, 0xffe5383b) },
     plain(&PENCIL, &HAND, 0xffffc93c),
     plain(&HEART, &HAND, 0xffe8344e),
     plain(&PIZZA, &HAND, 0xffffd152),
@@ -124,18 +132,41 @@ const CURSORS: [Cursor; 29] = [
     plain(&CARROT, &HAND, 0xffff8a2a),
     plain(&BOLT, &HAND, 0xffffd60a),
     plain(&STAR, &HAND, 0xffffc107),
-    Cursor { edge: 0xff39ff14, ..plain(&ARROW, &HAND, 0xff111214) },
+    Cursor { edge: [0xff39ff14; 2], ..plain(&ARROW, &HAND, 0xff111214) },
     plain(&PIXEL, &PIXEL_HAND, 0xffffffff),
     soft(&WEDGE, [0xffffb347, 0xffd6336c], 0xffffffff),
     soft(&DROP, [0xff5fd3e8, 0xff12728c], 0xffffffff),
     plain(&LASER, &BIG_LASER, 0xffff2d2d),
-    Cursor { arrow: &LAMP, link: &SMALL_LAMP, fill: [0x80ffe600, 0x80ffe600], edge: 0x90b39b00, soft: false },
+    Cursor { arrow: &LAMP, link: &SMALL_LAMP, fill: [0x80ffe600, 0x80ffe600], edge: [0x90b39b00; 2], soft: false, glow: false },
+    neon([0xff24262c, 0xff0c0d10], [0xff22e0ff, 0xffff2fb3]),
+    neon([0xff24262c, 0xff0c0d10], [0xff2df5c8, 0xff8a5cff]),
+    neon([0xff3a1040, 0xff14061a], [0xffff3ed8, 0xffff3ed8]),
+    neon([0xff24262c, 0xff0c0d10], [0xff7fe9ff, 0xff1a9bff]),
+    neon([0xff24262c, 0xff0c0d10], [0xffff6a5e, 0xffe3122b]),
+    neon([0xff24262c, 0xff0c0d10], [0xffffc24a, 0xffff6a13]),
+    neon([0xff5b2bd9, 0xff1b0b4a], [0xffc9a8ff, 0xffc9a8ff]),
+    neon([0xff24262c, 0xff0c0d10], [0xffd8ff3e, 0xff39d353]),
+    neon([0xff3b4252, 0xff171a22], [0xffffffff, 0xffb9c8e8]),
+    plain(&TRIANGLE, &HAND, 0xff111214),
+    soft(&TRIANGLE, [0xff6fd0ff, 0xff0b62d6], 0xffffffff),
+    soft(&FACET, [0xff70757f, 0xff24272d], 0xffffffff),
+    soft(&TRIANGLE, [0xffffa9d6, 0xffa98bff], 0xffffffff),
+    soft(&TRIANGLE, [0xffb5f5dc, 0xff3cc9a3], 0xff17463b),
+    soft(&TRIANGLE, [0xffffd93b, 0xffe8261c], 0xff4a1208),
 ];
 
 /// How wide the line around it is, half of it on the shape itself, so that it can be seen on any page.
 const EDGE: f32 = 2.4;
 /// The shadow: how far down and to the right, its colour, and how wide it is.
 const SHADOW: (f32, u32, f32) = (0.7, 0x38000000, 3.2);
+
+/// The light around a line that shines: how much of its colour is left, of 255, and how wide it is.
+const GLOW: [(u32, f32); 2] = [(0x30, 5.4), (0x58, 3.8)];
+
+/// The same two colours, as clear as `alpha`.
+fn clear(colors: [u32; 2], alpha: u32) -> [u32; 2] {
+    colors.map(|c| c & 0xffffff | alpha << 24)
+}
 
 /// A line that can be told from `color`.
 const fn edge(color: u32) -> u32 {
@@ -174,29 +205,36 @@ fn draw(c: &Cursor, s: &Shape, px: i32, percent: u32) -> *mut GpBitmap {
             paint(path);
             GdipDeletePath(path);
         };
-        let line = |shape: &str, color: u32, wide: f32| with(shape, &|path| {
-            let mut pen = std::ptr::null_mut();
-            GdipCreatePen1(color, wide, UnitWorld, &mut pen);
-            GdipSetPenLineJoin(pen, LineJoinRound);
-            GdipDrawPath(g, pen, path);
-            GdipDeletePen(pen);
-        });
-        let fill = |shape: &str, [from, to]: [u32; 2]| with(shape, &|path| {
+        let brush = |[from, to]: [u32; 2]| -> *mut GpBrush {
             let (mut plain, mut both) = (std::ptr::null_mut(), std::ptr::null_mut());
             if from == to {
                 GdipCreateSolidFill(from, &mut plain);
-            } else {
-                let (top, bottom) = (PointF { X: 0., Y: 0. }, PointF { X: 0., Y: 24. });
-                GdipCreateLineBrush(&top, &bottom, from, to, WrapModeTileFlipXY, &mut both);
+                return plain as _;
             }
-            let brush: *mut GpBrush = if from == to { plain as _ } else { both as _ };
+            let (top, bottom) = (PointF { X: 0., Y: 0. }, PointF { X: 0., Y: 24. });
+            GdipCreateLineBrush(&top, &bottom, from, to, WrapModeTileFlipXY, &mut both);
+            both as _
+        };
+        let line = |shape: &str, colors: [u32; 2], wide: f32| with(shape, &|path| {
+            let (mut pen, brush) = (std::ptr::null_mut(), brush(colors));
+            GdipCreatePen2(brush, wide, UnitWorld, &mut pen);
+            GdipSetPenLineJoin(pen, LineJoinRound);
+            GdipDrawPath(g, pen, path);
+            GdipDeletePen(pen);
+            GdipDeleteBrush(brush);
+        });
+        let fill = |shape: &str, colors: [u32; 2]| with(shape, &|path| {
+            let brush = brush(colors);
             GdipFillPath(g, brush, path);
             GdipDeleteBrush(brush);
         });
         if c.soft {
             GdipTranslateWorldTransform(g, SHADOW.0, SHADOW.0, MatrixOrderPrepend);
-            line(s.path, SHADOW.1, SHADOW.2);
+            line(s.path, [SHADOW.1; 2], SHADOW.2);
             GdipTranslateWorldTransform(g, -SHADOW.0, -SHADOW.0, MatrixOrderPrepend);
+        }
+        for (alpha, wide) in GLOW.into_iter().filter(|_| c.glow) {
+            line(s.path, clear(c.edge, alpha), wide);
         }
         line(s.path, c.edge, EDGE);
         fill(s.path, c.fill);
@@ -297,7 +335,6 @@ pub fn show(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> bool {
 /// For CSS: the picture, its tip, and what shows where a website allows no pictures of others.
 fn css(look: Look, c: &Cursor, s: &Shape, or: &str) -> String {
     let color = |c: u32| format!("%23{:06x}{:02x}", c & 0xffffff, c >> 24);
-    let edge = color(c.edge);
     let mut svg = String::new();
     if look.percent() < 100 {
         svg += &format!(" opacity='{}'", look.percent() as f32 / 100.);
@@ -306,10 +343,17 @@ fn css(look: Look, c: &Cursor, s: &Shape, or: &str) -> String {
     if c.soft {
         svg += &format!("<path d='{}' transform='translate({1} {1})' fill='none' stroke='{2}' stroke-width='{3}' stroke-linejoin='round'/>", s.path, SHADOW.0, color(SHADOW.1), SHADOW.2);
     }
-    let fill = if c.fill[0] == c.fill[1] { color(c.fill[0]) } else {
-        svg += &format!("<linearGradient id='g' gradientUnits='userSpaceOnUse' x1='0' y1='0' x2='0' y2='24'><stop stop-color='{}'/><stop offset='1' stop-color='{}'/></linearGradient>", color(c.fill[0]), color(c.fill[1]));
-        "url(%23g)".into()
+    let paint = |svg: &mut String, name: &str, [from, to]: [u32; 2]| {
+        if from == to {
+            return color(from);
+        }
+        *svg += &format!("<linearGradient id='{name}' gradientUnits='userSpaceOnUse' x1='0' y1='0' x2='0' y2='24'><stop stop-color='{}'/><stop offset='1' stop-color='{}'/></linearGradient>", color(from), color(to));
+        format!("url(%23{name})")
     };
+    let (fill, edge) = (paint(&mut svg, "f", c.fill), paint(&mut svg, "e", c.edge));
+    for (alpha, wide) in GLOW.into_iter().filter(|_| c.glow) {
+        svg += &format!("<path d='{}' fill='none' stroke='{edge}' stroke-opacity='{:.2}' stroke-width='{wide}' stroke-linejoin='round'/>", s.path, alpha as f32 / 255.);
+    }
     svg += &format!("<path d='{0}' fill='none' stroke='{edge}' stroke-width='{EDGE}' stroke-linejoin='round'/><path d='{0}' fill='{fill}' fill-rule='evenodd'/>", s.path);
     for (shape, c) in s.more {
         svg += &format!("<path d='{shape}' fill='{}'/>", color(*c));
@@ -375,7 +419,7 @@ mod tests {
             let look = Look { choice: i + 1, accent: 0x8ab4f8, ..Default::default() };
             let (small, large) = (for_pages(look), for_pages(Look { size: 3, fade: 1, ..look }));
             // a large one has a smaller one for the edge of the page
-            assert!(small.contains(",pointer") && small.matches("url(").count() - small.matches("url(%23g)").count() == 2 && !small.contains(" opacity="));
+            assert!(small.contains(",pointer") && small.matches("url(\\\"").count() == 2 && !small.contains(" opacity="));
             assert!(large.contains("width='48'") && large.contains("width='32'") && large.contains(" opacity='0.8'"));
         }
         assert!(HEADS.iter().all(|h| h.0 % 3 == 0) && NAMES.len() % 3 == 0, "three on a line");

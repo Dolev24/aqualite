@@ -589,7 +589,7 @@ fn own_key(msg: &MSG) -> bool {
             false
         }
         // kept from the list box, so the address bar doesn't lose the focus and close it
-        WM_LBUTTONDOWN if msg.hwnd == drops => {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if msg.hwnd == drops => {
             push(Ev::DropClick(point(msg.lParam)));
             true
         }
@@ -707,7 +707,8 @@ pub fn make_window(bare: bool) -> Result<HWND> {
             let list = child(w!("LISTBOX"), LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT)?;
             let _ = SetWindowSubclass(list, Some(list_proc), 0, 0);
             let scroll_bar = child(w!("SCROLLBAR"), SBS_VERT)?;
-            let drop = child(w!("LISTBOX"), LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_BORDER.0 as i32)?;
+            let drop = child(w!("LISTBOX"), LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT)?;
+            let _ = SetWindowTextW(drop, w!("Suggestions"));
             let _ = SetWindowSubclass(drop, Some(drop_proc), 0, 0);
             let notice = child(w!("BUTTON"), BS_OWNERDRAW)?;
             let panel_box = child(w!("STATIC"), WS_CLIPCHILDREN.0 as i32)?;

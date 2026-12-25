@@ -62,7 +62,7 @@ def edit():
 def boxes():
     """The list under the address bar, and the one of our own pages."""
     lists = children(name='ListBox')
-    drop = [c for c in lists if u.GetWindowLongW(C.c_void_p(c), -16) & 0x800000][0]
+    drop = [c for c in lists if text(c) == 'Suggestions'][0]
     return drop, [c for c in lists if c != drop and u.IsWindowVisible(C.c_void_p(c))]
 
 
@@ -207,6 +207,15 @@ try:
     top = rows()[0]
     key(13, edit())
     check('"@history" opens the first one found', until(lambda: '/zebra' in text(edit()) and text(edit()).rpartition('/')[2] in top), top, text(edit()))
+    type_in('@history zebra')
+    r, drop, had = W.RECT(), boxes()[0], rows()
+    u.GetClientRect(C.c_void_p(drop), C.byref(r))
+    u.PostMessageW(drop, 0x201, 1, r.bottom // len(had) * 3 // 2 << 16 | r.right - 20)
+    time.sleep(.1)
+    check('the cross takes a page out of the list and opens nothing', until(lambda: rows() == had[:1] + had[2:], 3) and '@history' in text(edit()), had, rows(), text(edit()))
+    for m in (0x202, 0x203, 0x202):  # Windows makes a double click of a fast second one
+        u.PostMessageW(drop, m, 1, r.bottom // len(had) * 3 // 2 << 16 | r.right - 20)
+    check('a fast second click takes out the next one', until(lambda: rows() == had[:1] + had[3:], 3) and '@history' in text(edit()), had, rows(), text(edit()))
     type_in('')
     key(27, edit())
 

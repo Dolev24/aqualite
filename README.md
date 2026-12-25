@@ -46,7 +46,7 @@ about 10 MB. Pages are drawn by WebView2, the Chromium engine that comes with Wi
 - **Privacy:** secure addresses first, tracking codes cut from links, permissions for each site, clear data by kind and time
   or at every exit, a warning when a page puts a command on the clipboard, and private windows that keep no history or
   cookies and run no extensions.
-- **Twelve themes**, dark unless you choose another or "Same as Windows", colours of your own for the background, the tabs, the text and the accent (always kept readable), window opacity, round or square corners, 29 mouse cursors in four sizes and four strengths, fonts for all websites, a compact toolbar, page size, high contrast and Windows' text size.
+- **Twelve themes**, dark unless you choose another or "Same as Windows", colours of your own for the background, the tabs, the text and the accent (always kept readable), window opacity, round or square corners, 44 mouse cursors in four sizes and four strengths, fonts for all websites, a compact toolbar, page size, high contrast and Windows' text size.
 - **Your tabs come back** after a restart and load when you click them.
 - **Updates itself** from the public download page: looks every hour, and starts the new version the next time
   you open it. Takes only files signed with our own key. Can be switched off in Settings.

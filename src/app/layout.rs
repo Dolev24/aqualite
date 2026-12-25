@@ -505,7 +505,7 @@ impl App {
         if let Some(f) = find(Part::Address) {
             let h = self.tx(20).min(f.bottom - f.top);
             let top = (f.top + f.bottom - h) / 2;
-            let left = find(Part::Site).map_or(f.left + self.px(14), |s| s.right + self.px(4));
+            let left = find(Part::Site).map_or(f.left + self.px(36), |s| s.right + self.px(4));
             let right = find(Part::Reader).or(find(Part::Translate)).or(find(Part::Zoom)).or(find(Part::Copy)).map_or(f.right - self.px(14), |z| z.left - self.px(4));
             place(self.edit, RECT { left, top, right, bottom: top + h }, true);
         } else {

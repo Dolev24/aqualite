@@ -138,6 +138,13 @@ fn still_fit<'a>((asked, list): &'a (String, Vec<String>), typed: &str) -> Vec<&
     list.iter().filter(|w| Some(w.to_lowercase()).is_some_and(|w| w != typed && (same || w.starts_with(&typed)))).map(String::as_str).collect()
 }
 
+/// How many bytes at the start of `words` are what was `typed`: all of it, or none.
+fn typed_part(words: &str, typed: &str) -> usize {
+    let mut left = words.chars();
+    let same = typed.chars().all(|t| left.next().is_some_and(|c| c.to_lowercase().eq(t.to_lowercase())));
+    if same { words.len() - left.as_str().len() } else { 0 }
+}
+
 impl App {
     pub(super) fn short_search<'a>(&'a self, text: &'a str) -> Option<(&'a str, &'a str, &'a str)> {
         short_search(text, &self.store.engines)
@@ -201,7 +208,7 @@ impl App {
     pub(super) fn engine_rows(&self, typed: &str) -> Vec<Row> {
         let (name, at) = self.store.engine();
         let list = if self.asked.is_empty() { vec![] } else { still_fit(&self.engine_words, typed.trim()) };
-        list.into_iter().map(|w| Row { badge: Some(Badge::Icon(icons::SEARCH)), ..Row::new(w, format!("Search with {name}"), Act::Open(search(w, at))) }).collect()
+        list.into_iter().map(|w| Row { known: Some(typed_part(w, typed.trim())), badge: Some(Badge::Icon(icons::SEARCH)), ..Row::new(w, format!("Search with {name}"), Act::Open(search(w, at))) }).collect()
     }
 
     // ---- searching elsewhere ----
@@ -298,6 +305,11 @@ mod tests {
             assert_eq!(m(fine), None, "{fine}");
         }
         assert_eq!((readable("xn--ggle-55da.com").as_str(), readable("example.com").as_str()), ("gооgle.com", "example.com"));
+    }
+
+    #[test]
+    fn typed_words_are_paler() {
+        assert_eq!([typed_part("Tide times", "tide"), typed_part("how tides", "tide"), typed_part("ti", "tide"), typed_part("\u{130}zmir x", "\u{130}z")], [4, 0, 0, 3]);
     }
 
     #[test]

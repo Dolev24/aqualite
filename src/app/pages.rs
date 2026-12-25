@@ -62,6 +62,10 @@ pub(super) enum Gone {
     Look(String),
 }
 
+/// The rounding of the list under the address bar, and the room for the cross at the end of its rows.
+pub(super) const DROP_ROUND: i32 = 12;
+pub(super) const DROP_CROSS: i32 = 40;
+
 #[derive(Clone, PartialEq)]
 pub(super) enum Badge {
     Letter(char),
@@ -91,13 +95,15 @@ pub(super) struct Row {
     pub art: Option<Art>,
     /// A suggestion that Enter opens when none is chosen, so it looks chosen then.
     pub enter: bool,
+    /// Words from the search engine, and how many bytes at their start were typed already.
+    pub known: Option<usize>,
     /// Two next to each other where there is room.
     pub half: bool,
 }
 
 impl Row {
     pub fn new(title: impl Into<String>, note: impl Into<String>, act: Act) -> Self {
-        Self { head: false, badge: None, title: title.into(), note: note.into(), right: String::new(), pill: false, act, on: None, gone: None, more: false, bar: None, tile: false, art: None, half: false, enter: false }
+        Self { head: false, badge: None, title: title.into(), note: note.into(), right: String::new(), pill: false, act, on: None, gone: None, more: false, bar: None, tile: false, art: None, half: false, enter: false, known: None }
     }
 
     pub fn head(title: impl Into<String>) -> Self {
@@ -1139,28 +1145,52 @@ impl App {
 
     /// How many rows fit between the address bar and the bottom of the window.
     fn drop_room(&self) -> usize {
-        ((self.client().bottom - self.strip_h() - self.bar_h() - self.px(10)) / self.tx(48)).max(0) as usize
+        ((self.client().bottom - self.strip_h() - self.bar_h() - self.px(10)) / self.drop_h()).max(0) as usize
+    }
+
+    pub(super) fn drop_h(&self) -> i32 {
+        self.tx(40)
     }
 
     fn show_drops(&mut self, rows: Vec<Row>) {
         let Some(f) = self.rect_of(Part::Address).filter(|_| !rows.is_empty()) else { return self.hide_drops() };
         self.drops = rows;
+        self.repaint_site();
         fill_box(self.drop, &self.drops);
         unsafe {
             let _ = InvalidateRect(Some(self.drop), None, false);
-            let h = self.drops.len() as i32 * self.tx(48) + 2;
-            let _ = SetWindowPos(self.drop, Some(HWND_TOP), f.left, f.bottom + self.px(2), f.right - f.left, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let (w, h, mut was) = (f.right - f.left, self.drops.len() as i32 * self.drop_h(), RECT::default());
+            let _ = GetClientRect(self.drop, &mut was);
+            // not for every letter, only when it has another size or could have other corners
+            if (was.right, was.bottom) != (w, h) || !IsWindowVisible(self.drop).as_bool() {
+                let round = 2 * draw::cut(self.px(DROP_ROUND));
+                SetWindowRgn(self.drop, Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, round, round)), true);
+            }
+            let _ = SetWindowPos(self.drop, Some(HWND_TOP), f.left, f.bottom + self.px(4), w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+    }
+
+    /// Whether the address bar has something else in it than the address of the page.
+    pub(super) fn typing(&self) -> bool {
+        unsafe { GetFocus() == self.edit && window_text(self.edit) != self.address(true) }
+    }
+
+    /// The icon in front of the address changes while something is typed.
+    fn repaint_site(&self) {
+        if let Some(r) = self.rect_of(Part::Site) {
+            let _ = unsafe { InvalidateRect(Some(self.hwnd), Some(&r), false) };
         }
     }
 
     pub(super) fn hide_drops(&mut self) {
+        self.repaint_site();
         self.asked.clear(); // an answer that is still on its way must not open it again
         self.drops.clear();
         let _ = unsafe { ShowWindow(self.drop, SW_HIDE) };
     }
 
     pub(super) fn drop_at(&self, p: POINT) -> Option<usize> {
-        let i = (p.y / self.tx(48)) as usize;
+        let i = (p.y / self.drop_h()) as usize;
         (p.y >= 0 && i < self.drops.len()).then_some(i)
     }
 
@@ -1184,6 +1214,13 @@ impl App {
             }
             self.soon_ahead();
         }
+    }
+
+    /// Whether this is on the cross of the row.
+    pub(super) fn on_cross(&self, i: usize, p: POINT) -> bool {
+        let mut r = RECT::default();
+        let _ = unsafe { GetClientRect(self.drop, &mut r) };
+        self.drops[i].gone.is_some() && p.x >= r.right - self.px(DROP_CROSS)
     }
 
     pub(super) fn open_drop(&mut self, i: usize) {
