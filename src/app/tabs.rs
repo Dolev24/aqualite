@@ -220,7 +220,6 @@ impl App {
     }
 
     pub(super) fn remove_tab(&mut self, i: usize) {
-        let mut last = if self.tabs.len() == 1 { self.session(!self.name.is_empty()) } else { vec![] };
         let before = self.closed.len();
         let t = self.take_out(i);
         if self.closed.len() > before {
@@ -229,12 +228,9 @@ impl App {
         if self.tabs.is_empty() {
             if !self.on(Setting::KeepWindow) || self.bare {
                 if !self.bare && !self.leaving && self.neighbours().is_empty() {
-                    // the next start opens with it again
-                    last.retain(|e| !sites::with(|s| s.has(&e.url, sites::FORGET)));
-                    if last.is_empty() && self.last_tabs.is_empty() {
-                        self.store.save_tabs(&last); // `keep_session` doesn't know yet what the run before left there
-                    }
-                    self.keep_session(last);
+                    // only closing the window keeps its tabs; the ones still offered on the new tab stay offered
+                    self.store.save_tabs(&self.last_tabs);
+                    self.keep_session(self.last_tabs.clone()); // so that it knows, when a window of another kind stays open
                 }
                 return self.shut_down();
             }
