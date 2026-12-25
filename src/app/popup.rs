@@ -2,7 +2,7 @@
 use super::{icons::Icon, menus::{Item, Under}, *};
 use crate::{WM_ARROWS, frames::{change, push_to, read_at}};
 use std::ffi::c_void;
-use windows::Win32::{System::Threading::{GetCurrentProcessId, GetCurrentThreadId}, UI::Accessibility::MSAAMENUINFO};
+use windows::Win32::{System::{LibraryLoader::GetModuleHandleW, Threading::{GetCurrentProcessId, GetCurrentThreadId}}, UI::Accessibility::MSAAMENUINFO};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Shape { Text, Line, More, Zoom }
@@ -51,11 +51,17 @@ pub fn show_menu(hwnd: HWND) {
         let Some(handle) = build(menu.items, &mut events, &mut rows) else { return };
         let brush = CreateSolidBrush(rgb(back));
         let _ = SetMenuInfo(handle, &MENUINFO { cbSize: size_of::<MENUINFO>() as u32, fMask: MIM_BACKGROUND | MIM_APPLYTOSUBMENUS, hbrBack: brush, ..Default::default() });
+        // a long folder is a list to scroll, not a wall from top to bottom
+        if let Some(Under::Part(Part::Folder(_) | Part::MoreMarks)) = menu.under {
+            let high = read_at(hwnd, |a| a.tx(28) * 16).unwrap_or(0) as u32; // 0 is no limit
+            let _ = SetMenuInfo(handle, &MENUINFO { cbSize: size_of::<MENUINFO>() as u32, fMask: MIM_MAXHEIGHT | MIM_APPLYTOSUBMENUS, cyMax: high, ..Default::default() });
+        }
         let zoom = (0..GetMenuItemCount(Some(handle)) as u32).find(|i| rows_at(handle, *i).is_some_and(|r| r.shape == Shape::Zoom));
         ZOOM.set(zoom.map(|at| Zoom { hwnd, menu: handle, at }));
         HOT.set(Cell4::None);
         TURNED.set(0);
         let hook = SetWindowsHookExW(WH_MSGFILTER, Some(filter), None, GetCurrentThreadId()).ok();
+        let wheel = SetWindowsHookExW(WH_MOUSE_LL, Some(real_wheel), GetModuleHandleW(None).ok().map(Into::into), 0).ok();
         // while a page has the focus the arrow keys would go there, not to the menu
         let mut owner = 0;
         GetWindowThreadProcessId(GetFocus(), Some(&mut owner));
@@ -70,7 +76,7 @@ pub fn show_menu(hwnd: HWND) {
             None => {}
         }
         ZOOM.set(None);
-        if let Some(h) = hook {
+        for h in [hook, wheel].into_iter().flatten() {
             let _ = UnhookWindowsHookEx(h);
         }
         let _ = DestroyMenu(handle); // and the ones inside it
@@ -211,7 +217,24 @@ extern "system" fn filter(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe { CallNextHookEx(None, code, wp, lp) }
 }
 
-/// The wheel scrolls a menu that is higher than the screen. Windows itself only does that with its arrows and the keys.
+/// Turning a real wheel did nothing to an open menu, only posted messages did. So it is caught before Windows gives it to a window, and posted to the menu under the mouse.
+extern "system" fn real_wheel(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && wp.0 as u32 == WM_MOUSEWHEEL {
+        unsafe {
+            let m = &*(lp.0 as *const MSLLHOOKSTRUCT);
+            let popup = WindowFromPoint(m.pt);
+            if GetWindowThreadProcessId(popup, None) == GetCurrentThreadId() && SendMessageW(popup, MN_GETHMENU, None, None).0 != 0 {
+                let at = (m.pt.y as u32) << 16 | m.pt.x as u32 & 0xffff;
+                if PostMessageW(Some(popup), WM_MOUSEWHEEL, WPARAM((m.mouseData & 0xffff0000) as usize), LPARAM(at as isize)).is_ok() {
+                    return LRESULT(1);
+                }
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wp, lp) }
+}
+
+/// The wheel scrolls a menu that is higher than it may be. Windows itself only does that with its arrows and the keys.
 fn on_wheel(m: &MSG) -> bool {
     if m.message != WM_MOUSEWHEEL {
         return false;
@@ -307,19 +330,35 @@ fn on_zoom(m: &MSG) -> bool {
     }
 }
 
-/// Draw the open menus again.
-fn redraw() {
-    extern "system" fn each(h: HWND, _: LPARAM) -> BOOL {
+/// The windows of the open menus.
+fn open_menus() -> Vec<HWND> {
+    extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
         let mut name = [0u16; 8];
         unsafe {
             let n = GetClassNameW(h, &mut name) as usize;
             if String::from_utf16_lossy(&name[..n]) == "#32768" {
-                let _ = InvalidateRect(Some(h), None, false);
+                (*(out.0 as *mut Vec<HWND>)).push(h);
             }
         }
         true.into()
     }
-    let _ = unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(each), LPARAM(0)) };
+    let mut out = vec![];
+    let _ = unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(each), LPARAM(&mut out as *mut _ as isize)) };
+    out
+}
+
+/// Draw the open menus again.
+fn redraw() {
+    for h in open_menus() {
+        let _ = unsafe { InvalidateRect(Some(h), None, false) };
+    }
+}
+
+/// A menu has done what there was to do. When the mouse comes on an arrow or leaves it, Windows draws its own without a word, so ours come after it.
+pub fn menu_idle(hwnd: HWND) {
+    for h in open_menus() {
+        read_at(hwnd, |a| a.draw_arrows(h));
+    }
 }
 
 /// Something happened: the engine tells the new zoom a moment later.
@@ -455,7 +494,7 @@ impl App {
         }
     }
 
-    /// The arrows of a menu that is higher than the screen, at its edges outside the rows. Windows makes them black.
+    /// The arrows of a menu with more rows than it shows, at its edges outside the rows: white on dark themes, black on light ones.
     pub fn draw_arrows(&self, popup: HWND) {
         let (mut all, mut r) = (RECT::default(), RECT::default());
         unsafe {
@@ -468,8 +507,7 @@ impl App {
             let (dc, edge) = (GetWindowDC(Some(popup)), self.px(1).max(1));
             for (top, icon) in [(edge, icons::UP), (high - band, icons::DOWN)] {
                 let place = RECT { left: edge, top, right: wide - edge, bottom: top + band - edge };
-                draw::fill(dc, place, self.theme.bar);
-                self.icon(dc, icon, self.theme.text, place);
+                self.off_screen(&DRAWITEMSTRUCT { hDC: dc, rcItem: place, ..Default::default() }, |dc, r| self.icon(dc, icon, if self.theme.dark { 0xffffff } else { 0 }, r));
             }
             ReleaseDC(Some(popup), dc);
         }

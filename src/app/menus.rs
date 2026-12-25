@@ -477,7 +477,7 @@ impl App {
     }
 
     fn link_item(&self, b: &Entry) -> Item {
-        Pic(self.menu_picture(Some(&b.url)), Do(Ev::OpenAt(b.url.clone(), How::Here), clip(layout::bar_name(b))).into())
+        Pic(self.menu_picture(Some(&b.url)), Do(Ev::OpenAt(b.url.clone(), How::Here), clip_to(layout::bar_name(b), 40)).into())
     }
 
     fn folder_item(&self, f: &str, name: &str) -> Item {
@@ -607,6 +607,10 @@ impl App {
 
 /// A name from outside, short enough for a menu.
 pub(super) fn clip(s: &str) -> String {
+    clip_to(s, 60)
+}
+
+fn clip_to(s: &str, most: usize) -> String {
     let s = s.replace(['\t', '\n', '\r'], " ");
-    if s.chars().count() > 60 { s.chars().take(58).chain(['.', '.', '.']).collect() } else { s }
+    if s.chars().count() > most { s.chars().take(most - 2).chain(['.', '.', '.']).collect() } else { s }
 }

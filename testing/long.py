@@ -1,4 +1,4 @@
-"""python long.py path\\to\\aqualite.exe   A folder of the bookmarks bar that is higher than the screen scrolls with the mouse wheel.
+"""python long.py path\\to\\aqualite.exe   A folder of the bookmarks bar with many pages shows sixteen rows and scrolls with the mouse wheel.
 Run it on a desktop of its own: the menus are real ones. `--before`: only say what happens."""
 import os, shutil, sys, tempfile, time
 out = os.path.join(tempfile.gettempdir(), 'aqualite-long')
@@ -65,10 +65,12 @@ try:
     press(30, 96)
     menu = dialogs('#32768')[0]
     first, last = ends(menu)
-    check('opens at the top, higher than the screen', first == 0 and last < COUNT, first, last)
+    r = W.RECT()
+    u.GetWindowRect(C.c_void_p(menu), C.byref(r))
+    check('opens at the top, below the bar, at most 16 rows', first == 0 and 12 <= last < 16 and r.top > 96 + 40, first, last, r.top, r.bottom - r.top)
     wheel(menu, -120)
     down = ends(menu)[0]
-    check('one notch down', 0 < down < 20, *ends(menu))
+    check('one notch down', 0 < down < 10, *ends(menu))
     shot(os.path.join(out, 'down.png'), menu)
     wheel(menu, 120)
     check('and back', ends(menu)[0] == 0, *ends(menu))

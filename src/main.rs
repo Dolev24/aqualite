@@ -290,7 +290,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_SETCURSOR if cursor::show(hwnd, wp, lp) => return LRESULT(1),
             // a menu begins with the arrow of Windows and asks nobody
-            WM_ENTERIDLE if wp.0 == MSGF_MENU as usize => drop(cursor::show(hwnd, WPARAM(hwnd.0 as usize), LPARAM(HTCLIENT as isize))),
+            WM_ENTERIDLE if wp.0 == MSGF_MENU as usize => {
+                cursor::show(hwnd, WPARAM(hwnd.0 as usize), LPARAM(HTCLIENT as isize));
+                app::menu_idle(hwnd);
+            }
             WM_MOUSEWHEEL => push(Ev::WindowWheel((wp.0 >> 16) as i16 as i32, point(lp))),
             // someone wants a locked window back
             WM_QUERYOPEN if app::locked() => {

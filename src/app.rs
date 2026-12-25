@@ -34,7 +34,7 @@ mod webapps;
 
 pub use menus::{Item, engine_icon};
 pub use pages::now;
-pub use popup::{menu_letter, menu_news, show_menu};
+pub use popup::{menu_idle, menu_letter, menu_news, show_menu};
 pub use {boxes::profile_name, privacy::locked};
 pub use several::{Between, New, between, landed, open, towed};
 pub use bar::News;
