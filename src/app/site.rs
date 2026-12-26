@@ -216,7 +216,7 @@ impl App {
     // ---- zoom ----
 
     /// The zoom that belongs to this address, in percent.
-    fn wanted_zoom(&self, url: &str) -> i32 {
+    pub(super) fn wanted_zoom(&self, url: &str) -> i32 {
         let own = sites::with(|s| STEPS.into_iter().find(|z| s.has(url, &zoom_word(*z))));
         own.unwrap_or((ZOOMS[self.setting(Setting::Zoom).min(ZOOMS.len() - 1)] * 100.).round() as i32)
     }

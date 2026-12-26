@@ -62,7 +62,7 @@ pub const OWN_ENGINE: usize = 4;
 const ENGINE_NAMES: &[&str] = &["Google", "DuckDuckGo", "Brave Search", "Bing", "Your own...", "Startpage", "Ecosia"];
 
 /// Times to choose from for pausing and unloading tabs, in seconds. 0 is never.
-pub const TIMES: [(usize, &str); 9] = [(30, "30 seconds"), (60, "1 minute"), (300, "5 minutes"), (900, "15 minutes"), (1800, "30 minutes"),
+pub const TIMES: [(usize, &str); 10] = [(15, "15 seconds"), (30, "30 seconds"), (60, "1 minute"), (300, "5 minutes"), (900, "15 minutes"), (1800, "30 minutes"),
     (3600, "1 hour"), (7200, "2 hours"), (14400, "4 hours"), (0, "Never")];
 
 pub fn time_name(secs: usize) -> &'static str {
@@ -70,7 +70,7 @@ pub fn time_name(secs: usize) -> &'static str {
 }
 
 /// Ready-made choices: how soon background tabs are paused and unloaded, from `TIMES`.
-pub const SAVERS: [(&str, usize, usize); 3] = [("Save the most", 30, 300), ("Balanced", 300, 1800), ("Keep tabs loaded", 1800, 0)];
+pub const SAVERS: [(&str, usize, usize); 3] = [("Save the most", 15, 300), ("Balanced", 300, 1800), ("Keep tabs loaded", 1800, 0)];
 pub const ZOOMS: [f64; 8] = [1., 0.8, 0.9, 1.1, 1.25, 1.5, 1.75, 2.];
 /// How solid the window is, in percent, for `Opacity`.
 pub const OPACITIES: [u8; 9] = [100, 95, 90, 85, 80, 75, 70, 60, 50];
@@ -123,7 +123,7 @@ pub const TABLE: [Info; 109] = [
     row(Compact, "compact", 0, 2, false, "Compact toolbar", "More room for the page", "small density", Switch),
     row(Zoom, "zoom", 0, 2, false, "Page size", "For all sites. Ctrl and + changes one site", "zoom bigger text", Pick(&["100%", "80%", "90%", "110%", "125%", "150%", "175%", "200%"])),
     row(PageLook, "pagelook", 0, 2, true, "Websites that offer both looks", "Light or dark, when a site has both", "dark light mode", Pick(&["Like the theme", "Light", "Dark"])),
-    row(Darken, "darken", 0, 2, false, "Dark mode", "The moon button has its brightness and websites", "dark reader mode night black", Switch),
+    row(Darken, "darken", 0, 2, false, "Dark mode", "The moon button also has brightness and vibrance", "dark reader mode night black", Switch),
     row(FullAddress, "fulladdress", 0, 2, true, "Show the full address", "With https:// in front", "url", Switch),
     row(Offers, "offers", 1, 2, true, "Reader and translate buttons", "In the address bar, where they are of use", "article language", Switch),
     row(FullBar, "fullbar", 1, 2, true, "Toolbar in full screen", "Shows when the mouse is at the top", "f11", Switch),
@@ -307,6 +307,16 @@ mod tests {
         assert!(s.on(Ask));
         s.read("livesearch", "0");
         assert!(!s.on(Ask));
+    }
+
+    #[test]
+    fn old_freeze_value_still_loads() {
+        let mut s = Settings::default();
+        assert_eq!(s.get(Freeze), 15);
+        assert_eq!(s.name(Freeze), "15 seconds");
+        s.read("freeze", "30");
+        assert_eq!(s.get(Freeze), 30);
+        assert_eq!(s.name(Freeze), "30 seconds");
     }
 
     #[test]

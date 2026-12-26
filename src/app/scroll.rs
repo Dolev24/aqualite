@@ -230,9 +230,7 @@ impl App {
 
     fn scroll_to(&mut self, y: f64, smooth: bool) {
         let to = self.limit(y);
-        let mut animate = BOOL(1);
-        let _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut animate as *mut _ as _), Default::default()) };
-        if smooth && animate.as_bool() && to != self.scroll.at {
+        if smooth && system::animates() && to != self.scroll.at {
             (self.scroll.from, self.scroll.to, self.scroll.start) = (self.scroll.at, to, Some(Instant::now()));
             // the main loop moves it along frame by frame; the timer is for while a scroll bar or menu holds that up
             unsafe { SetTimer(Some(self.hwnd), TIMER_SCROLL, 15, None) };

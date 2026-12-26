@@ -1,5 +1,5 @@
-//! The moon button, and the pop-up under it: the same choices as Dark Reader's, in the look of our own pages. What happens in a
-//! page is in `src/dark.rs`.
+//! The moon button, and the pop-up under it: how pages are lit. The same choices as Dark Reader's, and sliders that work without
+//! dark mode too, in the look of our own pages. What happens in a page is in `src/dark.rs`.
 use super::{draw::{blend, fill, fill_round, mix, ring}, icons::Icon, menus::clip, *};
 use crate::{dark, frames::{push_to, read_at, top}};
 use serde_json::{Value, json};
@@ -7,7 +7,7 @@ use std::sync::Once;
 use windows::Win32::{Graphics::GdiPlus::{GdipAddPathBezier, GdipAddPathLine, GdipClosePathFigure, GdipFillEllipse, GpBrush}, System::LibraryLoader::GetModuleHandleW, UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass}};
 
 /// At 100% scaling. Everything else is measured from the left and top of it.
-const SIZE: (i32, i32) = (300, 496);
+const SIZE: (i32, i32) = (300, 542);
 /// How far the sky reaches down, with the waves.
 const SKY: i32 = 88;
 /// From the edge to what is in it, and how wide that is.
@@ -16,13 +16,17 @@ const WIDE: i32 = SIZE.0 - 2 * LEFT;
 
 struct Slide { key: &'static str, name: &'static str, min: f64, max: f64, step: f64, usual: f64 }
 
-const SLIDES: [Slide; 5] = [
+const SLIDES: [Slide; 6] = [
     Slide { key: "brightness", name: "Brightness", min: 50., max: 150., step: 5., usual: 100. },
     Slide { key: "contrast", name: "Contrast", min: 50., max: 150., step: 5., usual: 100. },
+    Slide { key: "vibrance", name: "Vibrance", min: 0., max: 200., step: 5., usual: 100. },
     Slide { key: "sepia", name: "Sepia", min: 0., max: 100., step: 5., usual: 0. },
     Slide { key: "grayscale", name: "Grayscale", min: 0., max: 100., step: 5., usual: 0. },
     Slide { key: "textStroke", name: "Text stroke", min: 0., max: 1., step: 0.1, usual: 0. },
 ];
+
+/// Where in `SLIDES` the one for the text is, on a tab of its own.
+const TEXT: usize = 5;
 
 impl Slide {
     /// The nearest step.
@@ -51,7 +55,8 @@ const ENGINES: [(&str, &str); 4] = [("dynamicTheme", "Dynamic"), ("cssFilter", "
 enum What {
     /// For all websites, and for the one in front, and the look at its own colours.
     Power, Site, Peek,
-    Tab(usize), Go(Panel), Back, Mode(bool),
+    /// Pages dark or light, or none of it: their own colours.
+    Tab(usize), Go(Panel), Back, Mode(Option<bool>),
     /// Of `SLIDES`: one step less or more, and the bar itself.
     Less(usize), More(usize), Bar(usize),
     Only, Invert(bool), Sites(bool), UseFont, Font, Fonts, Engine(usize),
@@ -127,8 +132,8 @@ impl What {
             What::Sites(true) => "Only these websites, one on each line",
             What::Sites(false) => "All websites but these, one on each line",
             What::Fonts => "Fonts",
-            What::Time("activation") => "On from",
-            What::Time(_) => "On until",
+            What::Time("activation") => "Dark from",
+            What::Time(_) => "Dark until",
             What::Place("latitude") => "Latitude",
             What::Place(_) => "Longitude",
             What::Color("darkSchemeBackgroundColor" | "lightSchemeBackgroundColor") => "Background colour",
@@ -144,7 +149,7 @@ impl Control {
         match self.look {
             Look::Switch(_) => format!("{}, {}", self.name, if self.on { "on" } else { "off" }),
             Look::Part | Look::Page | Look::Tab if self.on => format!("{}, chosen", self.name),
-            Look::Link => format!("When it is on: {}", self.name),
+            Look::Link => format!("When pages are dark: {}", self.name),
             Look::Bar | Look::Line(_) => format!("{}: {}", self.name, self.note),
             _ => self.name.clone(),
         }
@@ -263,6 +268,7 @@ extern "system" fn popup_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
 }
 
 const MOONLIGHT: u32 = 0xfff1cc;
+const SUNLIGHT: u32 = 0xf0a020;
 
 /// Where they are in the sky, how large and how bright.
 const STARS: [(f32, f32, f32, u32); 13] = [
@@ -374,7 +380,17 @@ fn label_of(h: HWND) -> HWND {
 impl App {
     /// Whether dark mode is on at this moment.
     pub(super) fn darkens(&self) -> bool {
+        dark::with(|p| p.flag("lighting")) && self.dark_hour()
+    }
+
+    /// The same, when lighting as a whole is on again.
+    fn dark_hour(&self) -> bool {
         dark::with(|p| p.auto(crate::system::dark(), dark::minutes(&pages::time(now())), now())).unwrap_or(self.on(Setting::Darken))
+    }
+
+    /// Whether a website looks other than it is made.
+    pub(super) fn is_lit(&self, url: &str) -> bool {
+        self.is_dark(url) || dark::with(|p| p.flag("lighting") && p.allows(url) && p.is_tuned(url))
     }
 
     /// Whether a website is dark because of it. `url` need not be open.
@@ -389,7 +405,6 @@ impl App {
 
     /// On or off for all websites. From now on by hand.
     fn switch_dark(&mut self, on: bool) {
-        dark::with(|p| p.set("automation/enabled", false.into()));
         self.change_setting(Setting::Darken, on as usize);
         self.dark_changed();
     }
@@ -401,12 +416,17 @@ impl App {
     }
 
     pub(super) fn darken_site(&mut self, url: &str) {
-        let own = self.own_dark(url);
-        dark::with(|p| p.switch_site(url, own));
-        self.dark_changed();
         if !self.darkens() {
-            self.say_with("Dark mode is off.".into(), "Turn on", Ev::Do(Action::DarkAll));
+            return self.say_with("Dark mode is off.".into(), "Turn on", Ev::Do(Action::DarkAll));
         }
+        self.light_site(url, true);
+    }
+
+    /// This website is changed or not: by dark mode, or only by the sliders.
+    fn light_site(&mut self, url: &str, dark: bool) {
+        let own = self.own_dark(url);
+        dark::with(|p| p.switch_site(url, own, dark));
+        self.dark_changed();
         self.refill();
     }
 
@@ -480,7 +500,7 @@ impl App {
                 }
                 at.x = at.x.min(m.rcWork.right - w).max(m.rcWork.left);
             }
-            let Ok(popup) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_CONTROLPARENT, class, w!("Dark mode"), WS_POPUP | WS_CLIPCHILDREN, at.x, at.y, w, h, Some(self.hwnd), None, inst, None) else { return };
+            let Ok(popup) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_CONTROLPARENT, class, w!("Lighting"), WS_POPUP | WS_CLIPCHILDREN, at.x, at.y, w, h, Some(self.hwnd), None, inst, None) else { return };
             let font = |size: i32, name| CreateFontW(-self.dz(size), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, name);
             self.dark = DarkMenu { popup, tab: self.dark.tab, fonts: [font(14, w!("Segoe UI Semibold")), font(12, w!("Segoe UI")), font(16, w!("Segoe UI Semibold"))], ..Default::default() };
             self.show_dark();
@@ -514,52 +534,54 @@ impl App {
 
     fn dark_layout(&self) -> Layout {
         let url = self.dark_url();
-        let (closed, own, on) = (dark::is_closed(&url), self.own_dark(&url), self.darkens());
+        let (closed, own, hour, lit) = (dark::is_closed(&url), self.own_dark(&url), self.dark_hour(), self.is_lit(&url));
         let mut l = Layout::default();
         dark::with(|p| {
-            let theme = p.theme(&url);
+            let (theme, on) = (p.theme(&url), p.flag("lighting"));
             let site = if closed && !url.contains("://") { "This page".into() } else { clip(dark::name_of(&url).trim_start_matches("www.")) };
             let mode = if p.flag_at("automation/enabled") { p.get("automation/mode").as_str().unwrap_or("") } else { "" };
             let auto = match mode { "time" => "By the clock", "location" => "Sunset to sunrise", "system" => "Like Windows", _ => "By hand" };
 
-            // the reader as a whole, and this website
-            l.texts.push(Text { at: [58, 13, 170, 22], text: "Dark mode".into(), ink: Ink::Title });
+            // all of it, and this website
+            l.texts.push(Text { at: [58, 11, 170, 23], text: "Lighting".into(), ink: Ink::Title });
             l.add(What::Power, Look::Switch(false), [232, 17, 50, 34], "All websites").on = on;
-            l.add(What::Go(Panel::Auto), Look::Link, [54, 32, 170, 26], match (mode, on) {
-                ("", true) => "On", ("", false) => "Off",
-                ("time", true) => "On until the morning", ("time", false) => "Off until the evening",
-                ("location", true) => "On until sunrise", ("location", false) => "Off until sunset",
-                (_, true) => "On, like Windows", (_, false) => "Off, like Windows",
+            let look = if theme["mode"] == 1 { "Dark" } else { "Light" };
+            l.add(What::Go(Panel::Auto), Look::Link, [54, 34, 170, 24], &match (mode, hour) {
+                _ if !on => "Off".into(),
+                ("", true) => format!("{look} pages"), ("", false) => "Original pages".into(),
+                ("time", true) => format!("{look} until the morning"), ("time", false) => format!("{look} from the evening"),
+                ("location", true) => format!("{look} until sunrise"), ("location", false) => format!("{look} from sunset"),
+                (_, true) => format!("{look}, like Windows"), (_, false) => "Original, like Windows".into(),
             });
-            let (chosen, takes) = (p.chosen(&url), p.takes(&url, own));
-            if on && takes {
+            let (allows, takes, tuned) = (p.allows(&url), p.takes(&url, own), p.is_tuned(&url));
+            if lit {
                 // above the card, so before it
                 l.add(What::Peek, Look::Round(icons::EYE), [LEFT + WIDE - 90, 104, 30, 30], "Hold to see the original colours");
             }
             let c = l.add(What::Site, Look::Switch(true), [LEFT, 94, WIDE, 50], &site);
-            (c.on, c.off) = (takes, closed);
+            (c.on, c.off) = (if hour { takes } else { allows }, closed);
             c.note = match () {
                 _ if self.dark.peek => "Its own colours",
                 _ if closed => "Always keeps its own colours",
-                _ if takes && !on => "Darkened while it is on",
-                _ if takes && theme["mode"] == 0 => "In calmer light colours",
-                _ if takes => "Darkened",
-                _ if own && !chosen && p.flag("detectDarkTheme") => "Has a dark look of its own",
-                _ if dark::is_dark_by_itself(&url) && !chosen => "Is a dark website already",
-                _ => "Keeps its own colours",
+                _ if !allows => "Keeps its own colours",
+                _ if !on => "Changed while this is on",
+                _ if hour && takes => if theme["mode"] == 0 { "In calmer light colours" } else { "Darkened" },
+                _ if hour => if tuned { "Dark by itself, adjusted" } else { "Dark by itself, sliders work" },
+                _ if tuned => "Adjusted by the sliders",
+                _ => "In its own colours",
             }.into();
 
             if let Some(panel) = self.dark.panel {
                 l.add(What::Back, Look::Round(icons::BACK), [LEFT, 152, 32, 32], "Back");
-                l.texts.push(Text { at: [50, 152, 200, 32], text: match panel { Panel::Sites => "Websites", Panel::Auto => "When it is on", Panel::All => "Colours and more" }.into(), ink: Ink::Name });
+                l.texts.push(Text { at: [50, 152, 200, 32], text: match panel { Panel::Sites => "Websites", Panel::Auto => "When pages are dark", Panel::All => "Colours and more" }.into(), ink: Ink::Name });
                 return match panel {
                     Panel::Sites => {
-                        l.switch(192, What::Tick("enabledByDefault"), "On for every website", "Off: only for those in your list", p.flag("enabledByDefault"));
-                        l.switch(244, What::Tick("detectDarkTheme"), "Leave dark websites alone", "Those with a dark look of their own", p.flag("detectDarkTheme"));
+                        l.switch(192, What::Tick("enabledByDefault"), "For every website", "Off: only for those in your list", p.flag("enabledByDefault"));
+                        l.switch(244, What::Tick("detectDarkTheme"), "Don't darken dark websites", "Those with a dark look of their own", p.flag("detectDarkTheme"));
                         l.line(298, What::Key(Action::DarkPage), icons::COMMAND, "Shortcut key", key(Action::DarkPage));
                     }
                     Panel::Auto => {
-                        l.switch(188, What::Auto("time"), "By the clock", "On between these hours", mode == "time");
+                        l.switch(188, What::Auto("time"), "By the clock", "Dark between these hours", mode == "time");
                         l.write(What::Time("activation"), [LEFT, 238, 134, 32], "18:00");
                         l.write(What::Time("deactivation"), [LEFT + 142, 238, 134, 32], "9:00");
                         l.switch(280, What::Auto("location"), "Sunset to sunrise", "For the place below", mode == "location");
@@ -599,18 +621,19 @@ impl App {
             };
             match self.dark.tab {
                 0 => {
-                    for (dark, name, x) in [(true, "Dark", LEFT), (false, "Light", LEFT + WIDE / 2 + 4)] {
-                        l.add(What::Mode(dark), Look::Page, [x, 194, WIDE / 2 - 4, 58], name).on = (theme["mode"] == 1) == dark;
+                    let now = hour.then(|| theme["mode"] == 1);
+                    for (i, (look, name)) in [(None, "Original"), (Some(true), "Dark"), (Some(false), "Light")].into_iter().enumerate() {
+                        l.add(What::Mode(look), Look::Page, [LEFT + 94 * i as i32, 194, 88, 58], name).on = look == now;
                     }
-                    (0..4).for_each(|i| slide(&mut l, 260 + 46 * i as i32, i));
-                    let c = l.add(What::Only, Look::Switch(false), [LEFT, 446, WIDE, 40], &format!("Only for {}", if closed { "this page" } else { &site }));
+                    (0..TEXT).for_each(|i| slide(&mut l, 260 + 46 * i as i32, i));
+                    let c = l.add(What::Only, Look::Switch(false), [LEFT, 492, WIDE, 40], &format!("Only for {}", if closed { "this page" } else { &site }));
                     (c.on, c.off) = (p.has_own_theme(&url), closed);
                 }
                 1 => {
                     let listed = !p.flag("enabledByDefault");
                     l.parts(192, &["All but these", "Only these"], listed as usize, |i| What::Invert(i == 1));
-                    l.write(What::Sites(listed), [LEFT, 234, WIDE, 220], "google.com/maps");
-                    l.texts.push(Text { at: [LEFT + 12, 462, WIDE - 16, 18], text: format!("One on each line. {} adds this one", key(Action::DarkPage)), ink: Ink::Note });
+                    l.write(What::Sites(listed), [LEFT, 234, WIDE, 266], "google.com/maps");
+                    l.texts.push(Text { at: [LEFT + 12, 508, WIDE - 16, 18], text: if hour { format!("One on each line. {} adds this one", key(Action::DarkPage)) } else { "One on each line".into() }, ink: Ink::Note });
                 }
                 _ => {
                     l.add(What::UseFont, Look::Switch(false), [LEFT, 184, WIDE, 36], "Another font").on = theme["useFont"] == true;
@@ -620,13 +643,13 @@ impl App {
                         l.add(What::Fonts, Look::Box, [LEFT + 5, 266, WIDE - 10, 208], "Fonts");
                         return;
                     }
-                    slide(&mut l, 262, 4);
-                    l.texts.push(Text { at: [LEFT + 12, 312, WIDE - 24, 18], text: "How pages are darkened".into(), ink: Ink::Note });
+                    slide(&mut l, 262, TEXT);
+                    l.texts.push(Text { at: [LEFT + 12, 324, WIDE - 24, 18], text: "How pages are darkened".into(), ink: Ink::Note });
                     let room = self.dz(26);
-                    l.shares(333, &ENGINES.map(|e| e.1), &ENGINES.map(|e| self.width_of(e.1, self.dark.fonts[0]) + room), ENGINES.iter().position(|e| theme["engine"] == e.0).unwrap_or(0), What::Engine);
-                    l.line(374, What::Go(Panel::Auto), icons::CLOCK, "When it is on", auto);
-                    l.line(408, What::Go(Panel::Sites), icons::GLOBE, "Websites", if p.flag("enabledByDefault") { "All" } else { "Only my list" });
-                    l.line(442, What::Go(Panel::All), icons::SLIDERS, "Colours and more", "");
+                    l.shares(345, &ENGINES.map(|e| e.1), &ENGINES.map(|e| self.width_of(e.1, self.dark.fonts[0]) + room), ENGINES.iter().position(|e| theme["engine"] == e.0).unwrap_or(0), What::Engine);
+                    l.line(394, What::Go(Panel::Auto), icons::CLOCK, "When pages are dark", auto);
+                    l.line(430, What::Go(Panel::Sites), icons::GLOBE, "Websites", if p.flag("enabledByDefault") { "All" } else { "Only my list" });
+                    l.line(466, What::Go(Panel::All), icons::SLIDERS, "Colours and more", "");
                 }
             }
         });
@@ -796,13 +819,18 @@ impl App {
             Input::Usual(h) => if let Some(Control { what: What::Bar(i), .. }) = find(self, h) { self.dark_theme(SLIDES[i].key, SLIDES[i].json(SLIDES[i].usual)) },
             Input::Peek(on) => if self.dark.peek != on {
                 self.dark.peek = on;
-                self.in_sight(|p| p.peek(on));
+                if on {
+                    self.in_sight(|p| p.peek(true));
+                } else {
+                    self.tabs.iter().filter_map(Tab::page).for_each(|p| p.peek(false)); // another tab can be in front now
+                }
                 self.show_dark();
             },
             Input::Drag(h, x) => if let Some(Control { what: What::Bar(i), at, .. }) = find(self, h) {
                 let (s, edge) = (&SLIDES[i], self.dz(KNOB));
                 let v = s.fit(s.min + (s.max - s.min) * (x - edge) as f64 / (self.dz(at[2]) - 2 * edge) as f64);
                 if self.dark.drag != Some((i, v)) {
+                    self.light();
                     self.dark_goes(|d| d.drag = Some((i, v)));
                     self.dark_live(s.key, s.json(v));
                 }
@@ -841,7 +869,7 @@ impl App {
     fn dark_live(&self, key: &str, to: Value) {
         let mut now = dark::with(|p| p.theme(&self.dark_url()).clone());
         now[key] = to;
-        self.in_sight(|p| p.darken_live(&now));
+        self.in_sight(|p| p.darken_live(&now, key != "vibrance"));
     }
 
     /// The page in front, and what is beside it if it has the same colours.
@@ -858,8 +886,19 @@ impl App {
 
     fn dark_theme(&mut self, key: &str, to: Value) {
         let url = self.dark_url();
-        dark::with(|p| p.change_theme(&url, key, to));
+        dark::with(|p| {
+            p.light();
+            p.change_theme(&url, key, to);
+        });
         self.dark_changed();
+    }
+
+    /// A slider that moves while all is off would do nothing.
+    fn light(&mut self) {
+        if !dark::with(|p| p.flag("lighting")) {
+            dark::with(|p| p.light());
+            self.dark_changed();
+        }
     }
 
     fn dark_slide(&mut self, i: usize, by: i32) {
@@ -872,16 +911,24 @@ impl App {
         let url = self.dark_url();
         let flip = |key: &str| dark::with(|p| p.set(key, (!p.flag(key)).into()));
         match what {
-            What::Site => return self.darken_site(&url),
+            What::Site => {
+                let dark = self.dark_hour();
+                return self.light_site(&url, dark);
+            }
             What::Go(panel) => return self.dark_goes(|d| (d.panel, d.picks_font) = (if d.panel == Some(panel) { None } else { Some(panel) }, false)),
             What::Back => return self.dark_goes(|d| d.panel = None),
             What::Tab(i) => return self.dark_goes(|d| (d.tab, d.picks_font) = (i, false)),
             What::Font => return self.dark_goes(|d| d.picks_font = !d.picks_font),
-            What::Power => {
-                let on = !self.darkens();
-                return self.switch_dark(on);
+            What::Power => flip("lighting"),
+            What::Mode(look) => {
+                if look.is_some() != self.dark_hour() {
+                    self.change_setting(Setting::Darken, look.is_some() as usize);
+                }
+                if let Some(dark) = look {
+                    return self.dark_theme("mode", (dark as i32).into());
+                }
+                dark::with(|p| p.light());
             }
-            What::Mode(is) => return self.dark_theme("mode", (is as i32).into()),
             What::Engine(i) => return self.dark_theme("engine", ENGINES[i].0.into()),
             What::UseFont | What::ThemeTick(_) => {
                 let key = if let What::ThemeTick(k) = what { k } else { "useFont" };
@@ -903,7 +950,7 @@ impl App {
             }),
             What::Reset => {
                 self.undo = Some(Undo::Dark(dark::with(|p| p.swap(None))));
-                self.say_with("Dark mode is as it came. Its lists of websites stay.".into(), "Undo", Ev::Undo);
+                self.say_with("Lighting is as it came. Its lists of websites stay.".into(), "Undo", Ev::Undo);
             }
             What::Bar(_) | What::Peek | What::Sites(_) | What::Fonts | What::Time(_) | What::Place(_) | What::Color(_) => return,
         }
@@ -912,16 +959,21 @@ impl App {
 
     // ---- drawing ----
 
-    /// Night over the sea while the reader is on, and a calm sky while it is off. `left` and `top`: where in it `dc` begins.
+    /// Whether it is night in the pop-up: pages are dark, and nobody asked for plain colours.
+    fn night(&self) -> bool {
+        !self.theme.plain() && self.darkens() && dark::with(|p| p.theme(&self.dark_url())["mode"] == 1)
+    }
+
+    /// Night over the sea while pages are dark, and else a calm day. `left` and `top`: where in it `dc` begins.
     fn draw_sky(&self, dc: HDC, left: i32, top: i32) {
-        let (th, on, s) = (&self.theme, self.darkens(), self.dz(100) as f32 / 100.);
+        let (th, night, on, s) = (&self.theme, self.night(), dark::with(|p| p.flag("lighting")), self.dz(100) as f32 / 100.);
         let (wide, high) = (self.dz(SIZE.0) + 2, self.dz(SKY));
         let all = RECT { left: -left, top: -top, right: wide - left, bottom: high - top };
         if th.plain() {
             fill(dc, all, th.bar);
-            return self.icon_of(dc, icons::MOON, if on { th.accent_text } else { th.dim }, RECT { left: self.dz(18) - left, right: self.dz(48) - left, top: self.dz(20) - top, bottom: self.dz(50) - top }, self.dz(24));
+            return self.icon_of(dc, if self.darkens() { icons::MOON } else { icons::SUN }, if on { th.accent_text } else { th.dim }, RECT { left: self.dz(18) - left, right: self.dz(48) - left, top: self.dz(20) - top, bottom: self.dz(50) - top }, self.dz(24));
         }
-        let (upper, lower) = if on { (mix(0x0b1030, th.accent, 0.08), mix(0x262c5e, th.accent, 0.38)) } else { (mix(th.field, th.accent, 0.06), mix(th.field, th.accent, 0.2)) };
+        let (upper, lower) = if night { (mix(0x0b1030, th.accent, 0.08), mix(0x262c5e, th.accent, 0.38)) } else { (mix(th.field, th.accent, 0.06), mix(th.field, th.accent, 0.2)) };
         blend(dc, all, 0, true, &[upper, lower]);
         let (x, y) = (|v: f32| v * s - left as f32, |v: f32| v * s - top as f32);
         let mut g = std::ptr::null_mut();
@@ -935,7 +987,7 @@ impl App {
                 GdipDeleteBrush(brush as _);
             };
             let dot = |cx: f32, cy: f32, r: f32, color: u32| paint(color, &|b| { GdipFillEllipse(g, b, x(cx - r), y(cy - r), 2. * r * s, 2. * r * s); });
-            if on {
+            if night {
                 for r in [30., 24., 19.] {
                     dot(33., 34., r, 0x10fff3d0);
                 }
@@ -944,7 +996,7 @@ impl App {
                 }
             }
             // two rows of waves, the front one in the colour of the menu
-            for (high, rise, turn, color) in [(68., 7., 1., mix(lower, th.accent, if on { 0.22 } else { 0.16 })), (77., 6., -1., th.bar)] {
+            for (high, rise, turn, color) in [(68., 7., 1., mix(lower, th.accent, if night { 0.22 } else { 0.16 })), (77., 6., -1., th.bar)] {
                 let mut path = std::ptr::null_mut();
                 GdipCreatePath(FillModeAlternate, &mut path);
                 let end = SIZE.0 as f32 + 4.;
@@ -961,7 +1013,7 @@ impl App {
             GdipDeleteGraphics(g);
         }
         let moon = RECT { left: self.dz(18) - left, right: self.dz(48) - left, top: self.dz(19) - top, bottom: self.dz(49) - top };
-        if on { self.icon_of(dc, icons::MOON_ON, MOONLIGHT, moon, self.dz(30)) } else { self.icon_of(dc, icons::MOON, th.dim, moon, self.dz(28)) }
+        if night { self.icon_of(dc, icons::MOON_ON, MOONLIGHT, moon, self.dz(30)) } else { self.icon_of(dc, icons::SUN, if on { SUNLIGHT } else { th.dim }, moon, self.dz(28)) }
     }
 
     /// Off screen first, so that nothing flickers while a slider moves.
@@ -981,7 +1033,7 @@ impl App {
         };
         fill(dc, z([-1, -1, SIZE.0 + 2, SIZE.1 + 2]), th.bar);
         self.draw_sky(dc, 0, 0);
-        let night = self.darkens() && !th.plain();
+        let night = self.night();
         let now = unsafe { GetFocus() };
         let now = d.layout.controls.iter().find(|c| c.h == now).map(|c| c.what);
         for (at, what) in &d.layout.boxes {
@@ -1026,11 +1078,12 @@ impl App {
         }
     }
 
-    /// The colours of a page and its text in the dark or the light look, and what the sliders make of another colour.
-    fn dark_page(&self, dark: bool) -> (u32, u32, impl Fn(u32) -> u32) {
+    /// The colours of a page and its text in one of the looks, and what the sliders make of another colour.
+    fn dark_page(&self, look: Option<bool>) -> (u32, u32, impl Fn(u32) -> u32) {
         let (theme, drag) = (dark::with(|p| p.theme(&self.dark_url()).clone()), self.dark.drag);
-        let [light, contrast, sepia, grey] = [0, 1, 2, 3].map(|i| drag.filter(|d| d.0 == i).map_or(theme[SLIDES[i].key].as_f64().unwrap_or(SLIDES[i].usual), |d| d.1) / 100.);
-        let tone = move |c| toned(c, light, contrast, sepia, grey);
+        let sliders = std::array::from_fn(|i| drag.filter(|d| d.0 == i).map_or(theme[SLIDES[i].key].as_f64().unwrap_or(SLIDES[i].usual), |d| d.1) / 100.);
+        let tone = move |c| toned(c, sliders);
+        let Some(dark) = look else { return (tone(0xffffff), tone(0x202124), tone) };
         let (page, text) = colors(&json!({ "mode": dark as i32 }));
         let of = |key: &str| tone(theme[key].as_str().and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok()).unwrap_or(0x808080));
         (of(page), of(text), tone)
@@ -1083,7 +1136,7 @@ impl App {
 
     fn draw_dark_on(&self, dc: HDC, r: RECT, c: &Control, keys: bool, down: bool) {
         let sky = c.at[1] < SKY;
-        let night = sky && self.darkens() && !self.theme.plain();
+        let night = sky && self.night();
         let (z, f, th) = (|v| self.dz(v), &self.dark.fonts, &self.theme);
         let hot = (self.dark.hot == c.h || down) && !c.off;
         let ink = if c.off { th.off } else { th.text };
@@ -1130,20 +1183,18 @@ impl App {
                 self.label(dc, &c.name, f[0], if c.on { th.text } else { th.dim }, r, DT_CENTER);
             }
             Look::Page => {
-                let dark = c.what == What::Mode(true);
-                let (page, text, tone) = self.dark_page(dark);
+                let What::Mode(look) = c.what else { return };
+                let (page, text, tone) = self.dark_page(look);
                 // inside its frame, which would have a second edge else
                 fill_round(dc, RECT { left: r.left + 1, top: r.top + 1, right: r.right - 2, bottom: r.bottom - 2 }, z(10) - 1, page);
-                let icon = RECT { left: z(12), right: z(28), top: z(9), bottom: z(25) };
-                self.icon_of(dc, if dark { icons::MOON } else { icons::SUN }, text, icon, z(16));
-                self.label(dc, &c.name, f[0], text, RECT { left: z(34), right: r.right - z(24), top: z(5), bottom: z(29) }, DT_LEFT);
-                for (wide, y) in [(62, 34), (44, 42)] {
-                    fill_round(dc, RECT { left: z(12), right: z(12 + wide), top: z(y), bottom: z(y + 4) }, z(2), mix(page, text, 0.4));
+                self.label(dc, &c.name, f[0], text, RECT { left: z(10), right: r.right - z(if c.on { 22 } else { 4 }), top: z(5), bottom: z(29) }, DT_LEFT);
+                for (wide, y) in [(34, 34), (24, 42)] {
+                    fill_round(dc, RECT { left: z(10), right: z(10 + wide), top: z(y), bottom: z(y + 4) }, z(2), mix(page, text, 0.4));
                 }
-                blend(dc, RECT { left: r.right - z(48), right: r.right - z(12), top: z(30), bottom: z(48) }, z(4), false, &[tone(0x4f8dfd), tone(0xd16ba5), tone(0xffb35c)]);
+                blend(dc, RECT { left: r.right - z(36), right: r.right - z(10), top: z(32), bottom: z(48) }, z(4), false, &[tone(0x4f8dfd), tone(0xd16ba5), tone(0xffb35c)]);
                 if c.on {
                     ring(dc, r, z(10), z(2), th.accent_text);
-                    let mark = RECT { left: r.right - z(24), right: r.right - z(8), top: z(8), bottom: z(24) };
+                    let mark = RECT { left: r.right - z(22), right: r.right - z(6), top: z(7), bottom: z(23) };
                     fill_round(dc, mark, z(8), th.accent);
                     self.icon_of(dc, icons::CHECK, th.card, mark, z(11));
                 } else {
@@ -1191,6 +1242,7 @@ impl App {
                     _ if th.plain() => &[],
                     "brightness" => &[0x23262f, 0x8a8f9c, 0xfff2c4],
                     "contrast" => &[0x858a96, 0xa9adb8, 0xf4f5f8],
+                    "vibrance" => &[0x8f949f, 0x8f949f, 0x7a86c8, 0xb04fd0, 0xff3d7f],
                     "sepia" => &[0x8f949f, 0xb08a55, 0xd98e32],
                     "grayscale" => &[0xe0608f, 0xe8a03c, 0x45b98f, 0x5a8bf0, 0x8a8f9c, 0x8a8f9c],
                     _ => &[],
@@ -1229,10 +1281,11 @@ impl App {
     }
 }
 
-/// What the filters of a web page do to a colour. From 0 to 1, and 1 changes nothing in the first two.
-fn toned(color: u32, light: f64, contrast: f64, sepia: f64, grey: f64) -> u32 {
+/// What the first `SLIDES` make of a colour, as the filters of a web page do. From 0 to 1, and 1 changes nothing in the first three.
+fn toned(color: u32, [light, contrast, vivid, sepia, grey]: [f64; TEXT]) -> u32 {
     let c = [16, 8, 0].map(|at| (color >> at & 0xff) as f64);
     let to = |c: [f64; 3], m: [[f64; 3]; 3], part: f64| std::array::from_fn(|i| c[i] + part * (m[i][0] * c[0] + m[i][1] * c[1] + m[i][2] * c[2] - c[i]));
+    let c: [f64; 3] = to(c, [[0.2126, 0.7152, 0.0722]; 3], 1. - vivid);
     let c = to(c, [[0.393, 0.769, 0.189], [0.349, 0.686, 0.168], [0.272, 0.534, 0.131]], sepia);
     let c: [f64; 3] = to(c, [[0.2126, 0.7152, 0.0722]; 3], grey);
     c.into_iter().fold(0, |all, v| all << 8 | (((v - 127.5) * contrast + 127.5) * light).clamp(0., 255.) as u32)
@@ -1300,7 +1353,7 @@ mod tests {
         assert_eq!((b.fit(97.6), b.fit(20.), b.fit(151.), t.fit(0.34)), (100., 50., 150., 0.3));
         assert_eq!([b.text(100.), b.text(85.), b.text(150.), t.text(0.3)], ["100%", "85%", "150%", "0.3 px"]);
         assert_eq!(t.text(0.), "Off");
-        assert_eq!((toned(0x4f8dfd, 1., 1., 0., 0.), toned(0xffffff, 0.5, 1., 0., 0.), toned(0xff0000, 1., 1., 0., 1.)), (0x4f8dfd, 0x7f7f7f, 0x363636));
+        assert_eq!((toned(0x4f8dfd, [1., 1., 1., 0., 0.]), toned(0xffffff, [0.5, 1., 1., 0., 0.]), toned(0xff0000, [1., 1., 1., 0., 1.]), toned(0xff0000, [1., 1., 0., 0., 0.])), (0x4f8dfd, 0x7f7f7f, 0x363636, 0x363636));
         assert_eq!((b.json(85.).to_string(), t.json(0.3).to_string()), ("85".into(), "0.3".into()));
     }
 }

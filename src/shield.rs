@@ -99,18 +99,33 @@ struct Page {
     generic: Option<(String, Option<HashSet<String>>)>,
 }
 
+/// 64-bit FNV-1a hash used to keep generic cosmetic selectors compact in memory.
+fn selector_hash(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+fn common_hashes(e: &Engine) -> Vec<u64> {
+    let mut hashes: Vec<u64> = e.url_cosmetic_resources("https://nothing.invalid/").hide_selectors.iter().map(|s| selector_hash(s)).collect();
+    hashes.sort_unstable();
+    hashes.dedup();
+    hashes.shrink_to_fit();
+    hashes
+}
+
 #[derive(Default)]
 pub struct Shield {
     dir: PathBuf,
     o: Options,
     engine: Option<Engine>,
-    /// Selectors that apply to every site. Frames don't get them, to keep their scripts small.
-    common: HashSet<String>,
+    /// Sorted 64-bit hashes of selectors that apply to every site. Frames don't get them, to keep their scripts small.
+    common: Vec<u64>,
     /// Sites where the user switched blocking off.
     allowed: BTreeSet<String>,
     pages: HashMap<u32, Page>,
     /// By WebView2 object: sites and id, once known, of a script added before the first visit.
     early: HashMap<usize, ([String; 2], Option<String>)>,
+    /// Cached cosmetic scripts per (host, is_frame), cleared whenever rules or site choices change.
+    hide_cache: HashMap<(String, bool), Option<String>>,
     /// Parts the user hid: site and selector.
     hidden: Vec<(String, String)>,
     undo: Vec<Vec<(String, String)>>,
@@ -218,6 +233,7 @@ impl Shield {
         self.allowed = read_file(&self.dir.join(ALLOWED)).unwrap_or_default().lines().map(Into::into).collect();
         self.hidden = read_file(&self.dir.join(HIDDEN)).unwrap_or_default().lines().filter_map(|l| l.split_once('\t')).filter(|(_, s)| valid(s)).map(|(h, s)| (h.into(), s.into())).collect();
         self.undo.clear(); // it would put back a list from before
+        self.hide_cache.clear();
     }
 
     /// Before a change: if they couldn't be read the last time, try it now.
@@ -236,8 +252,12 @@ impl Shield {
     }
 
     pub fn load(&mut self) {
+        self.hide_cache.clear();
+        self.hide_cache.shrink_to_fit();
         if !self.o.on {
             self.engine = None;
+            self.common.clear();
+            self.common.shrink_to_fit();
             return;
         }
         let (new, file) = (self.dir.join("filters.new"), self.dir.join("filters.dat"));
@@ -253,7 +273,7 @@ impl Shield {
         if let Some(r) = fs::read(lists::resources_file(&self.dir)).ok().and_then(|t| serde_json::from_slice::<Vec<Resource>>(&t).ok()) {
             e.use_resources(r);
         }
-        self.common = e.url_cosmetic_resources("https://nothing.invalid/").hide_selectors;
+        self.common = common_hashes(&e);
         self.engine = Some(e);
     }
 
@@ -373,6 +393,7 @@ impl Shield {
         if !h.is_empty() && !self.allowed.remove(&h) {
             self.allowed.insert(h);
         }
+        self.hide_cache.clear();
         if !self.o.private {
             let text: String = self.allowed.iter().map(|h| format!("{h}\n")).collect();
             save_file(&self.dir.join(ALLOWED), &text);
@@ -423,11 +444,22 @@ impl Shield {
     }
 
     fn set_hidden(&mut self, all: Vec<(String, String)>) {
+        self.hide_cache.clear();
         self.undo.push(std::mem::replace(&mut self.hidden, all));
         if !self.o.private {
             let text: String = self.hidden.iter().map(|(h, s)| format!("{h}\t{s}\n")).collect();
             save_file(&self.dir.join(HIDDEN), &text);
         }
+    }
+
+    /// Fast check before reading extra request properties over COM.
+    fn may_block(&self, tab: u32) -> bool {
+        let Some(p) = self.pages.get(&tab) else { return false };
+        let page = if p.url.is_empty() { &p.next } else { &p.url };
+        if crate::sites::with(|s| s.has(page, crate::sites::NO_PICTURES)) || self.o.sign_in {
+            return true;
+        }
+        self.engine.is_some() && !p.free && !self.allowed.contains(host(page))
     }
 
     fn check(&mut self, tab: u32, url: &str, kind: &str, method: &str) -> Verdict {
@@ -466,15 +498,15 @@ impl Shield {
         r.redirect.map_or(Verdict::Block, Verdict::StandIn)
     }
 
-    /// Script that hides ads and runs uBlock's fixes on this page, or on a frame in the page `top`.
-    fn hide_script(&self, url: &str, top: Option<&str>) -> Option<String> {
+    /// Inner body of the cosmetic/scriptlet injector (without the hostname guard).
+    fn hide_body(&self, url: &str, top: Option<&str>) -> Option<String> {
         if !url.starts_with("http") || !self.is_on(top.unwrap_or(url)) {
             return None;
         }
         let mut css: String = self.hidden(url).iter().map(|s| format!("{s}{{display:none!important}}\n")).collect();
         let r = self.engine.as_ref().map(|e| e.url_cosmetic_resources(url)).unwrap_or_default();
         // one rule per selector: an unsupported selector only loses its own rule
-        css.extend(r.hide_selectors.iter().filter(|s| top.is_none() || !self.common.contains(*s)).map(|s| format!("{s}{{display:none!important}}\n")));
+        css.extend(r.hide_selectors.iter().filter(|s| top.is_none() || self.common.binary_search(&selector_hash(s)).is_err()).map(|s| format!("{s}{{display:none!important}}\n")));
         let mut rules = vec![];
         for json in &r.procedural_actions {
             match serde_json::from_str::<ProceduralOrActionFilter>(json).ok().and_then(|f| f.as_css()) {
@@ -486,8 +518,39 @@ impl Shield {
         if css.is_empty() && rules.is_empty() && r.injected_script.is_empty() && !generic {
             return None;
         }
-        Some(format!("(()=>{{if(location.hostname!={})return;{{const css={},generic={generic},rules=[{}];\n{}}}\n{{const scriptletGlobals={{}};\n{}}}}})()",
-            Value::from(site_of(url)), Value::from(css), rules.join(","), include_str!("shield/page.js"), r.injected_script))
+        Some(format!("{{const css={},generic={generic},rules=[{}];\n{}}}\n{{const scriptletGlobals={{}};\n{}}}",
+            Value::from(css), rules.join(","), include_str!("shield/page.js"), r.injected_script))
+    }
+
+    /// Script that hides ads and runs uBlock's fixes on this page, or on a frame in the page `top`.
+    fn hide_script(&mut self, url: &str, top: Option<&str>) -> Option<String> {
+        if !url.starts_with("http") || !self.is_on(top.unwrap_or(url)) {
+            return None;
+        }
+        let site = site_of(url);
+        let key = (site.clone(), top.is_some());
+        if let Some(hit) = self.hide_cache.get(&key) {
+            return hit.clone();
+        }
+        let out = self.hide_body(url, top).map(|body| format!("(()=>{{if(location.hostname!={})return;{body}}})()", Value::from(site)));
+        if self.hide_cache.len() >= 16 {
+            self.hide_cache.clear();
+        }
+        self.hide_cache.insert(key, out.clone());
+        out
+    }
+
+    /// One script for both `url` and its `www.` twin, sharing one copy when their rules match.
+    fn hide_pair(&mut self, url: &str, twin: &str) -> Option<String> {
+        let a = self.hide_body(url, None)?;
+        let twin_url = format!("https://{twin}/");
+        let b = self.hide_body(&twin_url, None);
+        let site = site_of(url);
+        match b {
+            Some(ref b) if *b == a => Some(format!("(()=>{{const h=location.hostname;if(h!={}&&h!={})return;{a}}})()", Value::from(site), Value::from(twin))),
+            Some(b) => Some(format!("(()=>{{if(location.hostname!={})return;{a}}})();(()=>{{if(location.hostname!={})return;{b}}})()", Value::from(site), Value::from(twin))),
+            None => Some(format!("(()=>{{if(location.hostname!={})return;{a}}})()", Value::from(site))),
+        }
     }
 
     /// A page names classes and ids it uses: the script that hides those known to be ads.
@@ -534,8 +597,8 @@ pub fn open(wv: &ICoreWebView2, url: &str) {
     // many sites send you from news.com to www.news.com or back, so bring both scripts
     let site = site_of(url);
     let twin = site.strip_prefix("www.").map_or(format!("www.{site}"), Into::into);
-    let js = with(|s| Some(s.hide_script(url, None)? + ";" + &s.hide_script(&format!("https://{twin}/"), None).unwrap_or_default()));
-    let Some(js) = js.filter(|_| fresh) else { return go() };
+    let js = if fresh { with(|s| s.hide_pair(url, &twin)) } else { None };
+    let Some(js) = js else { return go() };
     let me = key(wv);
     with(|s| s.early.insert(me, ([site, twin], None)));
     // not waiting for the answer: the engine takes both in this order
@@ -613,10 +676,12 @@ fn run(wv: &ICoreWebView2, js: String) {
 }
 
 /// Answer a request ourselves if it is for an ad. True when it was.
-pub fn answer(env: &ICoreWebView2Environment, args: &ICoreWebView2WebResourceRequestedEventArgs, tab: u32, kind: &str) -> windows::core::Result<bool> {
+pub fn answer(env: &ICoreWebView2Environment, args: &ICoreWebView2WebResourceRequestedEventArgs, req: &ICoreWebView2WebResourceRequest, tab: u32, kind: &str) -> windows::core::Result<bool> {
     use crate::web::text;
+    if !with(|s| s.may_block(tab)) {
+        return Ok(false);
+    }
     let verdict = unsafe {
-        let req = args.Request()?;
         let (url, method) = (text(|p| req.Uri(p)), text(|p| req.Method(p)));
         with(|s| s.check(tab, &url, kind, &method))
     };
@@ -655,7 +720,7 @@ mod tests {
         let mut e = Engine::new_with_filter_set(set);
         let script = |name: &str, js: &str| Resource { name: name.into(), aliases: vec![], kind: ResourceType::Mime(MimeType::ApplicationJavascript), content: BASE64_STANDARD.encode(js), dependencies: vec![], permission: Default::default() };
         e.use_resources([script("noop.js", "1"), script("hi.js", "function hi(a) {}")]);
-        Shield { common: e.url_cosmetic_resources("https://nothing.invalid/").hide_selectors, engine: Some(e), o: Options { private: true, ..Default::default() }, ..Default::default() }
+        Shield { common: common_hashes(&e), engine: Some(e), o: Options { private: true, ..Default::default() }, ..Default::default() }
     }
 
     fn visit(s: &mut Shield, url: &str) {
@@ -815,5 +880,13 @@ mod tests {
         assert_eq!(s.check(1, "https://b.com/x", "image", "GET"), Verdict::Block);
         drop(s);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn hide_pair_deduplicates_matching_twins() {
+        let mut s = shield("news.com##.ad");
+        let pair = s.hide_pair("https://news.com/", "www.news.com").unwrap();
+        assert!(pair.contains("if(h!=\"news.com\"&&h!=\"www.news.com\")return;"));
+        assert_eq!(pair.matches(".ad{display:none!important}").count(), 1);
     }
 }

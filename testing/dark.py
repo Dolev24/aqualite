@@ -17,6 +17,7 @@ PAGES = {
     # Dark Reader only looks at pages with an element in them
     '/own': '<style>html,body{background:#102030;color:#eee}</style><body><p>dark by itself',
     '/bare': '<p>no colours of its own',
+    '/tones': WHITE + '<div style="width:200px;height:100px;background:rgb(150,100,100)"></div><dialog style="position:fixed;margin:0;left:300px;top:200px;width:100px;height:60px;border:0;background:#fff"></dialog>',
     # a photo, a logo in dark letters, and one that is part of the page (Dark Reader takes those above 32 pixels for a background)
     '/pictures': WHITE + """<img src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'><rect width='200' height='100' fill='orange'/></svg>">
         <img style="position:absolute;left:300px;top:0" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'><rect x='20' width='160' height='100' fill='rgb(17,17,17)'/></svg>">
@@ -177,8 +178,69 @@ def looks():
     stop(p)
 
 
+def lighting():
+    """The sliders, with dark mode off and on pages that are dark by themselves."""
+    settings(restore=0, https=0, bar=0)
+    p = start(A + 'tones')
+    loaded(A)
+    spots = (100, 50), (100, 300)  # a dull red, and the page
+    sheets = lambda: js('http', 'document.adoptedStyleSheets.length')
+    check('nothing in the page while nothing is changed', sheets() == '0' and colours('tones', *spots) == [(150, 100, 100), (255, 255, 255)])
+    say('Lighting menu')
+    wait(lambda: dialogs('Aqualite dark mode'))
+    box = dialogs('Aqualite dark mode')[0]
+    for _ in range(4):
+        press('Vibrance: more')
+    c = shows('vibrance', lambda c: c[0][0] - c[0][1] > 55, *spots)
+    check('more vibrance, and white stays white', c[0][0] - c[0][1] > 55 and white(c[1]) and prefs()['theme']['vibrance'] == 120, c)
+    bar = [c for c in children(box) if text(c) == 'Brightness: 100%'][0]
+    r = W.RECT()
+    u.GetClientRect(C.c_void_p(bar), C.byref(r))
+    u.PostMessageW(bar, 0x201, 1, 10 << 16 | r.right // 2)
+    for x in range(r.right // 2, r.right // 4, -4):
+        u.PostMessageW(bar, 0x200, 1, 10 << 16 | x)
+        time.sleep(.016)
+    c = shows('light-drag', lambda c: max(c[1]) < 215, *spots)
+    check('the page follows a slider with dark mode off', max(c[1]) < 215 and prefs()['theme']['brightness'] == 100, c)
+    u.PostMessageW(bar, 0x202, 0, 10 << 16 | r.right // 4)
+    rest()
+    now = colours('light-kept', *spots)
+    js('http', "document.querySelector('dialog').showModal()")
+    c = shows('dialog', lambda c: max(c[0]) < 215, (350, 230))
+    check('dialogs too', c[0] == now[1], (c, now))
+    eye = [c for c in children(box) if text(c).startswith('Hold')][0]
+    u.PostMessageW(eye, 0x201, 1, 10 << 16 | 10)
+    c = shows('light-peek', lambda c: white(c[0]), (350, 230))
+    u.PostMessageW(eye, 0x202, 0, 10 << 16 | 10)
+    after = shows('light-after', lambda c: c[0] == now[1], (350, 230))
+    check('the eye shows the original', white(c[0]) and after[0] == now[1], (c, after))
+    js('http', "document.querySelector('dialog').close()")  # what is behind it is a bit darker
+    shot(os.path.join(out, 'menu-light.png'), box)
+    press(f'127.0.0.1:{SITE}')
+    c = shows('light-left-out', lambda c: white(c[1]), *spots)
+    check('a site can be left out', white(c[1]) and prefs()['disabledFor'] == [f'127.0.0.1:{SITE}'], c)
+    press(f'127.0.0.1:{SITE}')
+    check('and comes back', shows('light-back', lambda c: c == now, *spots) == now and not prefs()['disabledFor'])
+    power = [c for c in children(box) if text(c).startswith('All websites')][0]
+    u.PostMessageW(power, 0xF5, 0, 0)
+    c = shows('light-off', lambda c: white(c[1]), *spots)
+    check('all of it off', white(c[1]) and prefs()['lighting'] is False, c)
+    press('Contrast: more')
+    c = shows('light-on', lambda c: not white(c[1]), *spots)
+    check('a slider switches it on again', not white(c[1]) and prefs()['lighting'] is True, c)
+    press('Contrast: less')
+    press('Dark')
+    c = shows('light-dark', lambda c: dark(c[1]), *spots)
+    check('dark with the same sliders', dark(c[1]) and max(c[1]) < 24, c)
+    u.PostMessageW(box, 0x10, 0, 0)
+    go(A + 'own')
+    c = shows('light-own', lambda c: c[0] != (16, 32, 48), (600, 300))
+    check('a site that is dark by itself has the sliders', max(c[0]) < 48 and c[0][2] > c[0][0], c)
+    stop(p)
+
+
 def menu_works():
-    say('Dark mode menu')
+    say('Lighting menu')
     wait(lambda: dialogs('Aqualite dark mode'))
     box = dialogs('Aqualite dark mode')
     check('the menu opens', len(box) == 1)
@@ -241,7 +303,7 @@ def menu_works():
     press('Colours and more')
     pic('menu-colours')
     press('Back')
-    press('When it is on')
+    press('When pages are dark')
     press('Like Windows')
     c = shows('system', lambda c: white(c[0]), (600, 300))
     check('light while Windows is light', white(c[0]), c)
@@ -369,6 +431,7 @@ elif 'sites' in sys.argv:
     sites()
 else:
     threading.Thread(target=http.server.ThreadingHTTPServer(('127.0.0.1', SITE), Pages).serve_forever, daemon=True).start()
+    lighting()
     looks()
     extensions()
     sleeps()

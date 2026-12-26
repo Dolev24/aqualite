@@ -245,6 +245,17 @@ pub fn to_bin(path: &Path) -> bool {
     unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
 }
 
+/// Windows' own switch for moving things, under Accessibility.
+pub fn animates() -> bool {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("AQUALITE_STILL").is_some() {
+        return false;
+    }
+    let mut on = BOOL(1);
+    let _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as _), Default::default()) };
+    on.as_bool()
+}
+
 /// Running on a battery.
 pub fn unplugged() -> bool {
     let mut s = SYSTEM_POWER_STATUS::default();
@@ -264,6 +275,23 @@ pub fn memory(pid: u32) -> u64 {
         let known = K32GetProcessMemoryInfo(p, &mut c as *mut _ as _, c.cb).as_bool();
         let _ = CloseHandle(p);
         if known { c.PrivateWorkingSetSize as u64 / 1_048_576 } else { 0 }
+    }
+}
+
+/// Hand idle physical pages of a process back to Windows without altering its virtual memory.
+pub fn trim_process(pid: u32) {
+    unsafe {
+        if let Ok(p) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            let _ = SetProcessWorkingSetSize(p, usize::MAX, usize::MAX);
+            let _ = CloseHandle(p);
+        }
+    }
+}
+
+/// Hand idle physical pages of Aqualite itself back to Windows.
+pub fn trim_self() {
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
 
@@ -424,5 +452,7 @@ mod tests {
     fn own_memory() {
         assert!((1..5000).contains(&memory(std::process::id())));
         assert_eq!(memory(0), 0);
+        trim_self();
+        trim_process(0);
     }
 }

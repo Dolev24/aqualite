@@ -23,6 +23,7 @@ mod scroll;
 mod several;
 mod split;
 mod site;
+mod slide;
 mod tabs;
 mod theme;
 mod live;
@@ -47,7 +48,7 @@ pub use theme::{AS_WINDOWS, Colour, HUES, OWN_ACCENT, THEMES, read_colour};
 pub use volume::Input;
 
 use crate::{
-    TIMER_CLOCK, TIMER_KEY, TIMER_LEAVE, TIMER_NOTICE, TIMER_AHEAD, TIMER_PEEK, TIMER_SCROLL, WM_MENU, ask::{Ask, ask, tell}, check_channels, commands::{Needs, command, hint}, ext::{self, Installed}, fetch_extension,
+    TIMER_CLOCK, TIMER_KEY, TIMER_LEAVE, TIMER_NOTICE, TIMER_AHEAD, TIMER_PEEK, TIMER_SCROLL, TIMER_SLIDE, WM_MENU, ask::{Ask, ask, tell}, check_channels, commands::{Needs, command, hint}, ext::{self, Installed}, fetch_extension,
     settings::{SAVERS, Setting, ZOOMS}, commands, frames, shield, sites, store::{self, Entry, LATER, Store, host, resolve}, system, tools, twitch, update, web::{self, Asking, Page, Permit, Popup, Process, is_panel},
 };
 use dark::DarkMenu;
@@ -211,6 +212,8 @@ pub enum Ev {
     WindowWheel(i32, POINT),
     ScrollBar(SCROLLBAR_COMMAND),
     RowHover(POINT),
+    /// The mouse went down on a row/tile in our own list: start preloading early.
+    RowPress(POINT),
     /// The slider on the Settings page is held, with the mouse this far from the left.
     RowSlide(i32),
     /// The mouse let go of the slider.
@@ -235,7 +238,8 @@ pub enum Ev {
     Hover(Option<POINT>, bool),
     /// Where, which keys and buttons are down, and whether it is the second in a row.
     Click(POINT, u32, bool),
-    Released,
+    /// The mouse button is up, or (false) something took the mouse away.
+    Released(bool),
     /// Let go over the window, at this place on the screen.
     Dropped(POINT, Vec<Thing>),
     /// From a screen reader: press this part, or only put the keyboard on it.
@@ -662,6 +666,10 @@ pub struct App {
     mouse: POINT,
     /// The address of the tile or bookmark under the mouse.
     aim: Option<String>,
+    /// The preloading target currently waiting on `TIMER_AHEAD`, so repeated keystrokes don't push it back.
+    ahead_want: RefCell<Option<String>>,
+    /// One transient off-screen page preloading a bookmark or typed address over an active web tab.
+    scout: Option<ahead::Scout>,
     /// Suggestions under the address bar.
     pub drop: HWND,
     /// Tells what has been done, at the bottom of the window, for a few seconds.
@@ -752,6 +760,11 @@ pub struct App {
     tab_width: Cell<Option<i32>>,
     /// Where the mouse last was over the suggestions.
     drop_mouse: POINT,
+    /// Where the mouse is in the window.
+    over: Option<POINT>,
+    /// The tab whose cross is held down.
+    cross: Option<u32>,
+    slide: Option<slide::Slide>,
     /// All windows share one list.
     downs: Rc<RefCell<Vec<Down>>>,
     notes: Vec<Entry>,
@@ -789,6 +802,13 @@ pub struct App {
     /// When background tabs are frozen, and when they are shut down.
     sleep_after: Duration,
     close_after: Duration,
+    /// Counts 5-second sleep-timer ticks so heavier periodic work still runs every 20 seconds.
+    sleep_ticks: u8,
+    /// Trim newly frozen background renderer working sets on the next `Ev::Processes` report.
+    trim_frozen: bool,
+    /// Last time a moderate memory-pressure notification was sent (debounced to avoid spam).
+    last_pressure: Option<Instant>,
+    was_minimised: bool,
     channels_checked: Option<Instant>,
     sound: Sound,
     unmark: Option<unmark::Unmark>,
@@ -814,6 +834,9 @@ impl Drop for App {
         for t in &self.tabs {
             let _ = unsafe { DestroyIcon(t.icon) };
         }
+        if let Some(s) = self.scout.take() {
+            s.close();
+        }
     }
 }
 
@@ -825,13 +848,13 @@ impl App {
         store.trim_history(now());
         let mut app = Self {
             hwnd: w.hwnd, edit: w.edit, find: w.find, list: w.list, scroll_bar: w.scroll_bar, drop: w.drop, notice: w.notice, panel_box: w.panel_box, tip: w.tip,
-            scroll: Scroll::default(), pull: None, rects: vec![], room: 0, mouse: POINT::default(), aim: None, news: String::new(), news_button: None, undo: None,
+            scroll: Scroll::default(), pull: None, rects: vec![], room: 0, mouse: POINT::default(), aim: None, ahead_want: RefCell::new(None), scout: None, news: String::new(), news_button: None, undo: None,
             closed: if private { vec![] } else { store.read("closed.txt") }, notes: if private { vec![] } else { store.read("notes.txt") }, downs: Down::shared(&store),
             store, dir, bare, gone: false, desk: 0, parked: false, backdrop: Default::default(), asked: String::new(), asking: false, engine_words: Default::default(), peeking: false, side_open: false, name: String::new(), applied: Cell::new(0), picked: vec![], drag: None, drop_state: Default::default(), unread: Cell::new(0), engine_fault: String::new(), tabs: vec![], groups: vec![], active: 0, pair: None, first_tab: Cell::new(0), follow: Cell::new(true),
             panel: View::None, panel_id: web::PANELS + next_id(), panel_shown: false, jobs: vec![], panel_jar: 0, translating: None, engine: live::Engine::new(), fetching_page: false, fetching: false, clearing: 0, rows: vec![], drops: vec![], update: None, offered: None, bar_widths: vec![], menu: None, hover: None, focus: None, restore: None,
-            page_full: false, on_top: false, tab_width: Cell::new(None), drop_mouse: POINT::default(), unfolded: vec![], folder: None,
+            page_full: false, on_top: false, tab_width: Cell::new(None), drop_mouse: POINT::default(), over: None, cross: None, slide: None, unfolded: vec![], folder: None,
             clear: [true, true, true, true, false, false], clear_from: 0, permits: vec![], jars: vec![], glass: false, trying: None, dock: None, dock_wide: 400, site_menu: None, processes: vec![], used: vec![], first_run, last_tabs: vec![], running: false, scale: 100, turned: 0, leaving: false,
-            sleep_after: Duration::ZERO, close_after: Duration::ZERO, channels_checked: None, sound: Sound::default(), unmark: None, dark: DarkMenu::default(), theme: look(0, 0, true, false, 0, [None; 4]),
+            sleep_after: Duration::ZERO, close_after: Duration::ZERO, sleep_ticks: 0, trim_frozen: false, last_pressure: None, was_minimised: false, channels_checked: None, sound: Sound::default(), unmark: None, dark: DarkMenu::default(), theme: look(0, 0, true, false, 0, [None; 4]),
             font: HFONT::default(), tab: HFONT::default(), small: HFONT::default(), big: HFONT::default(), clock: HFONT::default(), icons: HFONT::default(), field_brush: HBRUSH::default(), bar_brush: HBRUSH::default(),
         };
         app.apply_settings();
@@ -895,6 +918,9 @@ impl App {
         });
         if self.applied.replace(version) != version {
             self.tabs.iter().filter_map(Tab::page).for_each(Page::apply);
+            if let Some(p) = self.scout.as_ref().and_then(ahead::Scout::page) {
+                p.apply();
+            }
         }
     }
 
@@ -949,6 +975,31 @@ impl App {
         }
     }
 
+    /// Ask the engine to shed idle caches (moderate pressure keeps Back-Forward Cache intact)
+    /// and trim Aqualite's own working set, debounced to avoid redundant work during rapid switching.
+    pub(super) fn trim_memory(&mut self, page: Option<&Page>) {
+        if !self.on(Setting::Trim) {
+            return;
+        }
+        if self.last_pressure.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+            let live = page.or_else(|| self.tabs.iter().find(|t| !t.suspended).and_then(Tab::page));
+            if let Some(p) = live {
+                self.last_pressure = Some(Instant::now());
+                p.pressure_moderate();
+            }
+        }
+        system::trim_self();
+    }
+
+    fn on_minimise_change(&mut self) {
+        let min = self.minimised();
+        if min && !self.was_minimised {
+            self.drop_ahead();
+            self.trim_memory(None);
+        }
+        self.was_minimised = min;
+    }
+
     /// Whether the user can see this tab now.
     fn in_view(&self, id: u32) -> bool {
         !self.minimised() && (self.is_active(id) || self.beside().contains(&id) || self.docked() == Some(id))
@@ -979,7 +1030,7 @@ impl App {
             }
             return self.drop_ahead();
         }
-        if let Ev::Download(id, ..) = &ev && self.tab(*id).is_some_and(|t| t.kind == Kind::Home) {
+        if let Ev::Download(id, ..) = &ev && (self.is_ahead(*id) || self.tab(*id).is_some_and(|t| t.kind == Kind::Home)) {
             if let Ev::Download(_, op, asking) = ev {
                 let _ = unsafe { op.Cancel() };
                 let _ = asking.map(|a| a.answer(None));
@@ -1011,17 +1062,31 @@ impl App {
             Ev::Env(res) => self.env_ready(res),
             Ev::PageReady(id, res) => self.page_ready(id, res),
             Ev::Loading(id, on) => {
+                if let Some(s) = self.scout.as_mut().filter(|s| s.id == id) {
+                    s.loading = on;
+                    return;
+                }
                 if let Some(t) = self.tab(id) {
                     t.loading = on;
                 }
                 self.repaint();
             }
-            Ev::Instead(id, from, to) => self.go_instead(id, from, to),
+            Ev::Instead(id, from, to) => {
+                if let Some(p) = self.scout.as_ref().filter(|s| s.id == id).and_then(ahead::Scout::page) {
+                    p.open(&to);
+                } else {
+                    self.go_instead(id, from, to);
+                }
+            }
             Ev::NewDocument(id) => {
+                if let Some(p) = self.scout.as_ref().filter(|s| s.id == id).and_then(ahead::Scout::page) {
+                    p.new_document();
+                    return;
+                }
                 if let Some(t) = self.tab(id) {
                     (t.typed, t.closing, t.picking, t.speed, t.offers) = (Typed::Nothing, false, false, 1., (false, false));
                     if let Some(p) = t.page() {
-                        p.dark.own.set(false);
+                        p.new_document();
                     }
                 }
                 self.fit_site(id);
@@ -1031,11 +1096,19 @@ impl App {
                 self.live_back(id);
             },
             Ev::DarkMenu(input) => self.dark_event(input),
-            Ev::Dark(id, asked) => if self.tab(id).and_then(|t| t.page()).is_some_and(|p| p.answer(asked)) {
-                self.repaint();
-                self.show_dark();
-            },
-            Ev::Visited(id) if self.is_ahead(id) => {}
+            Ev::Dark(id, asked) => {
+                if let Some(p) = self.scout.as_ref().filter(|s| s.id == id).and_then(ahead::Scout::page) {
+                    p.answer(asked);
+                } else if self.tab(id).and_then(|t| t.page()).is_some_and(|p| p.answer(asked)) {
+                    self.repaint();
+                    self.show_dark();
+                }
+            }
+            Ev::Visited(id) if self.is_ahead(id) => {
+                if let Some(s) = self.scout.as_mut().filter(|s| s.id == id) {
+                    s.visited = true;
+                }
+            }
             Ev::Visited(id) => {
                 if let Some(t) = self.tab(id) {
                     // the page before can still finish after this one was sent to its secure address
@@ -1054,6 +1127,10 @@ impl App {
             Ev::Failed(id, _) if is_panel(id) && self.running => self.translated(""),
             Ev::Failed(id, code) => self.load_failed(id, code),
             Ev::Url(id, url) => {
+                if let Some(s) = self.scout.as_mut().filter(|s| s.id == id) {
+                    s.url = url;
+                    return;
+                }
                 let button = self.rect_of(Part::Site);
                 if let Some(t) = self.tab(id).filter(|t| !t.player) {
                     if t.ahead.is_none() {
@@ -1071,6 +1148,10 @@ impl App {
                 self.repaint();
             }
             Ev::Title(id, title) => {
+                if let Some(s) = self.scout.as_mut().filter(|s| s.id == id) {
+                    s.title = title;
+                    return;
+                }
                 if let Some(t) = self.tab(id).filter(|t| !t.player) {
                     t.title = title;
                     // moving around in YouTube or Reddit loads no new page, but does change the title
@@ -1084,6 +1165,10 @@ impl App {
                 self.repaint();
             }
             Ev::CanMove(id, back, forward) => {
+                if let Some(s) = self.scout.as_mut().filter(|s| s.id == id) {
+                    (s.can_back, s.can_forward) = (back, forward);
+                    return;
+                }
                 if let Some(t) = self.tab(id) {
                     (t.can_back, t.can_forward) = (back, forward);
                 }
@@ -1091,6 +1176,13 @@ impl App {
             }
             Ev::Icon(id, png) => {
                 let icon = web::icon_of(&png, self.px(16), self.theme.dark && web::look_of(&png).0);
+                if let Some(s) = self.scout.as_mut().filter(|s| s.id == id) {
+                    let url = s.url.clone();
+                    let old = std::mem::replace(&mut s.icon, icon);
+                    let _ = unsafe { DestroyIcon(old) };
+                    self.keep_face(&url, &png);
+                    return;
+                }
                 if let Some(url) = self.tab(id).filter(|t| !t.player).map(|t| t.url.clone()) {
                     self.keep_face(&url, &png);
                 }
@@ -1098,7 +1190,13 @@ impl App {
                 let _ = unsafe { DestroyIcon(old) };
                 self.repaint();
             }
-            Ev::Zoomed(id, z) => self.zoomed(id, z),
+            Ev::Zoomed(id, z) => {
+                if let Some(s) = self.scout.as_mut().filter(|s| s.id == id) {
+                    s.zoom = z;
+                } else {
+                    self.zoomed(id, z);
+                }
+            }
             Ev::Blocked(id) if self.is_active(id) => self.repaint(),
             Ev::Blocked(_) => {}
             Ev::OpenTab(url) => self.open_at(url, How::Tab),
@@ -1186,6 +1284,13 @@ impl App {
                 let looking = self.in_view(id);
                 if let Some(t) = self.tab(id).filter(|_| !looking) {
                     t.suspended = true;
+                    if self.on(Setting::Trim) {
+                        self.trim_frozen = true;
+                        if let Some(env) = web::engine() {
+                            let _ = web::processes(&env);
+                        }
+                        system::trim_self();
+                    }
                 }
             }
             Ev::Typed(id, what) => {
@@ -1275,6 +1380,7 @@ impl App {
             Ev::WindowWheel(delta, at) => self.window_wheel(delta, at),
             Ev::ScrollBar(code) => self.bar_moved(code),
             Ev::RowHover(p) => self.row_hover(p),
+            Ev::RowPress(p) => self.row_press(p),
             Ev::RowSlide(x) => self.slide(x),
             Ev::RowSlid => self.slid(),
             Ev::RowClick(p, how) => self.row_click(p, how),
@@ -1328,6 +1434,10 @@ impl App {
             }
             Ev::ClosePanel => {}
             Ev::PageFocus(id) => {
+                if self.scout.as_ref().is_some_and(|s| s.id == id) {
+                    return;
+                }
+                self.drop_scout();
                 self.end_pull();
                 self.close_sound();
                 self.close_dark(false);
@@ -1351,7 +1461,7 @@ impl App {
             Ev::Unmark(input) => self.unmark_event(input),
             Ev::Hover(at, dragging) => self.mouse_over(at, dragging),
             Ev::Click(p, keys, twice) => self.click(p, keys, twice),
-            Ev::Released => self.let_go(),
+            Ev::Released(up) => self.let_go(up),
             Ev::Dropped(at, held) => self.dropped(at, held),
             Ev::Reach(part, press) => self.reach(part, press),
             Ev::MiddleClick(p) => match self.part_at(p) {
@@ -1651,6 +1761,7 @@ impl App {
             }
             Ev::DownsAgain(ids) => ids.into_iter().for_each(|id| self.download_do(id, DownDo::Again)),
             Ev::RowDrag(p) => {
+                self.drop_ahead();
                 if let Some(what) = self.row_at(p).and_then(|i| self.draggable(i)) {
                     self.between(Between::Drag(what));
                 }
@@ -1674,6 +1785,7 @@ impl App {
             }
             Ev::Parked(on) => {
                 self.parked = on;
+                self.on_minimise_change();
                 self.layout();
                 if !on {
                     self.focus_page();
@@ -1731,6 +1843,7 @@ impl App {
             Ev::Undo => self.undo(),
             Ev::Layout => {
                 self.hide_drops();
+                self.on_minimise_change();
                 self.layout();
                 if self.front().is_some_and(|t| t.kind == Kind::Home) && !self.minimised() && self.room != self.home_room() {
                     self.refill();
@@ -1756,7 +1869,13 @@ impl App {
             }
             Ev::Tick => self.tick(),
             Ev::SleepCheck => {
+                let full_tick = self.sleep_ticks % 4 == 0;
+                self.sleep_ticks = self.sleep_ticks.wrapping_add(1);
                 self.set_times();
+                self.sleep_idle_tabs();
+                if !full_tick {
+                    return;
+                }
                 if crate::dark::with(|p| p.flag_at("automation/enabled")) {
                     let before = self.applied.get();
                     self.sync_pages(); // the hour may have come
@@ -1766,7 +1885,6 @@ impl App {
                 }
                 self.take_back(now());
                 self.look_at_followed();
-                self.sleep_idle_tabs();
                 self.engine_rest();
                 if self.on(Setting::Twitch) && !self.store.private {
                     self.look_for_streams();
@@ -1807,6 +1925,7 @@ impl App {
             Ev::Close => self.ask_to_leave(false),
             Ev::Shutdown => self.shut_down(),
             Ev::Leave => {
+                self.drop_ahead();
                 self.tabs.iter_mut().for_each(|t| drop(t.drop_page()));
                 self.show_mate();
                 let _ = unsafe { DestroyWindow(self.hwnd) };
@@ -1940,7 +2059,8 @@ impl App {
             Action::Back if tab.can_back => on_page(&|p| drop(unsafe { p.wv.GoBack() })),
             Action::Back => {
                 let t = &mut self.tabs[self.active];
-                if let Some(url) = t.trail.pop() {
+                // `leave` takes it off the list on arrival. Without it there, the page that is left would come on the list
+                if let Some(url) = t.trail.last().cloned() {
                     match t.page() {
                         // takes the place of this page, so the engine doesn't think it could go "back" here
                         Some(p) => p.run(&format!("location.replace({})", serde_json::Value::from(url.as_str()))),
@@ -2089,7 +2209,7 @@ impl App {
             }
             Action::GoNewTab => {
                 if let Some(url) = self.typed_address() {
-                    self.open_at(url, How::Tab);
+                    self.open_at(self.store.known(&url).0, How::Tab);
                     self.focus_page();
                 }
             }
@@ -2382,6 +2502,9 @@ impl App {
             self.store.set(Setting::Cursor, 1); // the one of Windows can't be changed; this is the one that Settings shows
         }
         self.store.set(s, v);
+        if s == Setting::Darken {
+            crate::dark::with(|p| p.by_hand(v == 1));
+        }
         if matches!(s, Setting::Theme | Setting::Accent | Setting::Corners | Setting::Picture) {
             self.load_theme();
         }

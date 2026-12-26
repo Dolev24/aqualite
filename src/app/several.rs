@@ -569,11 +569,11 @@ fn save_all() {
 
 impl App {
     pub fn holds(&self, id: u32) -> bool {
-        self.panel_id == id || self.engine.id == id || self.tabs.iter().any(|t| t.id == id)
+        self.panel_id == id || self.engine.id == id || self.scout.as_ref().is_some_and(|s| s.id == id) || self.tabs.iter().any(|t| t.id == id)
     }
 
     pub fn has_page(&self, id: u32) -> bool {
-        self.tabs.iter().any(|t| t.id == id && t.page().is_some())
+        self.scout.as_ref().is_some_and(|s| s.id == id && s.page().is_some()) || self.tabs.iter().any(|t| t.id == id && t.page().is_some())
     }
 
     pub(super) fn between(&self, b: Between) {
@@ -857,8 +857,19 @@ impl App {
     }
 
     /// The mouse button is up again.
-    pub(super) fn let_go(&mut self) {
+    pub(super) fn let_go(&mut self, up: bool) {
         self.end_pull();
+        if let Some(id) = self.cross.take() {
+            self.repaint();
+            // not when the mouse went elsewhere first
+            if let Some(part @ Part::CloseTab(i)) = self.hover && up && self.tabs.get(i).is_some_and(|t| t.id == id) {
+                if !self.on(Setting::Side) {
+                    self.tab_width.set(self.parts().iter().find(|x| matches!(x.0, Part::Tab(i) if !self.tabs[i].pinned)).map(|x| x.1.right - x.1.left));
+                }
+                self.press(part);
+            }
+            return;
+        }
         if self.drop_mark() {
             return;
         }
@@ -1074,7 +1085,7 @@ impl App {
 
     fn engine_process(&self) -> Option<u32> {
         let hidden = |v| if let &View::Live(ref p) = v { Some(p) } else { None };
-        self.tabs.iter().find_map(Tab::page).or(hidden(&self.panel)).or(hidden(&self.engine.view)).map(Page::browser).filter(|p| *p != 0)
+        self.tabs.iter().find_map(Tab::page).or(self.scout.as_ref().and_then(ahead::Scout::page)).or(hidden(&self.panel)).or(hidden(&self.engine.view)).map(Page::browser).filter(|p| *p != 0)
     }
 
     fn end_pages(&mut self) {

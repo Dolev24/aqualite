@@ -37,7 +37,16 @@ fn area_of(p: Part) -> Area {
 
 impl App {
     pub(super) fn px(&self, v: i32) -> i32 {
-        v * unsafe { GetDpiForWindow(self.hwnd) } as i32 / 96
+        v * self.dpi() / 96
+    }
+
+    pub(super) fn dpi(&self) -> i32 {
+        // to test another scaling than the one of the screen
+        #[cfg(debug_assertions)]
+        if let Some(dpi) = std::env::var("AQUALITE_DPI").ok().and_then(|d| d.parse().ok()) {
+            return dpi;
+        }
+        unsafe { GetDpiForWindow(self.hwnd) as i32 }
     }
 
     /// Heights of things with text in them, which grow with Windows' text size.
@@ -256,11 +265,11 @@ impl App {
         matches!(self.hover, Some(Part::Tab(h) | Part::CloseTab(h) | Part::Mute(h)) if h == i)
     }
 
-    /// Whether a tab that isn't pinned has its cross now. In a small one the name needs the room, so only the front one
-    /// and the one under the mouse have it.
+    /// Whether a tab that isn't pinned has its cross now: only the front one and the one under the mouse, as in Brave, and
+    /// not where it would leave no room for the name.
     pub(super) fn has_cross(&self, i: usize, w: i32) -> bool {
         let (front, over) = (i == self.active, self.over_tab(i));
-        !self.on(Setting::HideCross) && if self.on(Setting::Side) { front || over } else { front && w > self.px(44) || over && w > self.px(80) || w >= self.px(160) }
+        !self.on(Setting::HideCross) && if self.on(Setting::Side) { front || over } else { front && w > self.px(44) || over && w > self.px(80) }
     }
 
     /// How many pages this one was opened from, one after the other, are still there.
@@ -493,6 +502,9 @@ impl App {
                 p.show(pane.or(aside).or(ahead));
             }
         }
+        if let Some(p) = self.scout.as_ref().and_then(ahead::Scout::page) {
+            p.show(self.scout_rect());
+        }
         if minimised {
             return;
         }
@@ -664,7 +676,27 @@ impl App {
 
     // ---- mouse ----
 
+    /// What is at this point, once the mouse is there: the cross of a tab comes with the mouse.
+    fn aimed(&mut self, at: Option<POINT>) -> Option<Part> {
+        let part = at.and_then(|p| self.part_at(p));
+        if !matches!(part, Some(Part::Tab(_))) {
+            return part;
+        }
+        let was = std::mem::replace(&mut self.hover, part);
+        let part = at.and_then(|p| self.part_at(p));
+        self.hover = was;
+        part
+    }
+
+    /// Tabs came or went under the mouse.
+    pub(super) fn aim_again(&mut self) {
+        self.hover = self.aimed(self.over);
+        self.repaint();
+    }
+
     pub(super) fn mouse_over(&mut self, at: Option<POINT>, dragging: bool) {
+        self.over = at;
+        let dragging = dragging && self.cross.is_none(); // the button is down on a cross, which goes nowhere
         let strip = self.strip_area();
         let outside = |p: POINT| !unsafe { PtInRect(&strip, p) }.as_bool();
         let open = self.setting(Setting::SideSmall) == 2 && self.on(Setting::Side) && !at.is_none_or(outside) && self.client().right >= self.px(720);
@@ -672,7 +704,10 @@ impl App {
             self.side_open = open;
             self.layout();
         }
-        if at.is_none_or(outside) && self.tab_width.take().is_some() {
+        if at.is_none_or(outside) && self.tab_width.get().is_some() {
+            let from = self.before_slide(&[]);
+            self.tab_width.set(None);
+            self.start_slide(from);
             self.repaint();
         }
         if let (true, Some(line @ (Part::Divider | Part::Divider2 | Part::DockEdge)), Some(p)) = (dragging, self.hover, at) {
@@ -681,7 +716,7 @@ impl App {
         if at.is_some_and(|p| dragging && (self.pull_icon(p) || self.pull_mark(p) || self.drag_to(p))) {
             return;
         }
-        let part = at.and_then(|p| self.part_at(p));
+        let part = self.aimed(at);
         if let (true, Some(Part::Bookmark(to)), Some(Part::Bookmark(from))) = (dragging, part, self.hover) {
             if from != to {
                 self.store.change_bookmarks(|list| if from.max(to) < list.len() {
@@ -762,7 +797,7 @@ impl App {
             Part::Star => hint(Action::Star),
             Part::Dark if self.is_dark(&tab.url) => "Dark mode: on for this site. Middle-click to leave it out".into(),
             Part::Dark if tab.is_site() && self.darkens() => "Dark mode: off for this site. Middle-click to switch it on".into(),
-            Part::Dark => "Dark mode".into(),
+            Part::Dark => "Lighting and dark mode".into(),
             Part::Shield => match shield::with(|s| s.state(&tab.url)) {
                 shield::State::On => format!("Blocked on this page: {}. Middle-click to allow ads here", shield::with(|s| s.blocked(tab.id))),
                 shield::State::Loading => "The blocking lists are still being made".into(),
@@ -800,14 +835,15 @@ impl App {
         }
         self.leave_part();
         let Some(part) = part else { return };
-        self.hover = Some(part);
+        (self.hover, self.over) = (Some(part), Some(p));
         self.handle(Ev::ClosePanel);
         match part {
             Part::Sound if was_open => {}
             Part::Star if asked => {}
-            Part::CloseTab(_) if !self.on(Setting::Side) => {
-                self.tab_width.set(self.parts().iter().find(|x| matches!(x.0, Part::Tab(i) if !self.tabs[i].pinned)).map(|x| x.1.right - x.1.left));
-                self.press(part);
+            // closes when the button is let go
+            Part::CloseTab(i) => {
+                self.cross = Some(self.tabs[i].id);
+                self.repaint();
             }
             Part::Tab(i) if twice && self.on(Setting::DoubleClose) => self.close_tab(i),
             Part::Tab(i) if keys & 8 != 0 => self.pick(i, false),

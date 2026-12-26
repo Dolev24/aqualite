@@ -92,7 +92,7 @@ Bigger things on purpose not in here: AI helpers, news and weather, wallets and 
 - **Security**: Always https; "Not secure" label
 - **Permissions**: Allow this time only; List of decisions per site; Reset permissions of a site; Block all requests of a kind; Sound per site; Autoplay; Script per site; Zoom per site
 - **Private mode, profiles and guests**: Different look; Close all private windows; Open link in private window; Start always private; Downloads and bookmarks stay; Private search engine of its own; Guest window
-- **Appearance and themes**: Light, dark, or like Windows; Dark for all pages; Colour theme; Default zoom; Page zoom in the menu
+- **Appearance and themes**: Light, dark, or like Windows; Dark for all pages; Brightness, contrast and vibrance of all pages; Colour theme; Default zoom; Page zoom in the menu
 - **Page tools**: Screenshot of the visible part; Screenshot of the whole page; Reading mode; Read aloud; Translate the page; Print with the Windows dialog; Save page; Open a file; QR code for the page; Copy the address of the page; Page menu extras; Mouse gestures; Hide an element on the page
 - **Side panel and web apps**: Shortcut to a page on the desktop
 - **Media**: Picture in picture

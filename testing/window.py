@@ -53,7 +53,19 @@ def launch(*args, more='', **env):
     """Run the program; when the test copy is open already, that one takes it over."""
     e = dict(os.environ, AQUALITE_QUIET='1', **env)  # off the screen, and never in front
     # this variable replaces what the browser passes itself, so that has to be repeated here
-    e['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = f'--js-flags=--optimize-for-size --enable-features=BackForwardCache,BackForwardCacheSize:cache_size/1/foreground_cache_size/1 --disable-features=msWebView2SimulateMemoryPressureWhenInactive --mute-audio --remote-debugging-port={PORT} --remote-allow-origins=* {more}'
+    e['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = (
+        '--enable-low-end-device-mode '
+        '--js-flags=--optimize-for-size,--max-semi-space-size=2 '
+        '--process-per-site '
+        '--disable-sync --disable-domain-reliability --disable-default-apps --disable-crash-reporter --disable-breakpad '
+        '--enable-features=BackForwardCache,BackForwardCacheSize:cache_size/1/foreground_cache_size/1,'
+        'QuickIntensiveWakeUpThrottlingAfterLoading,IntensiveWakeUpThrottling,StopInBackground,'
+        'PartitionAllocMemoryReclaimer,PartitionAllocUsePoolOffsetFreelists,TrimOnMemoryPressure '
+        '--disable-features=msWebView2SimulateMemoryPressureWhenInactive,SpareRendererForSitePerProcess,'
+        'MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationTargetPrediction,'
+        'AutofillServerCommunication,Translate,LiveCaption,InterestFeedContentSuggestions '
+        f'--mute-audio --remote-debugging-port={PORT} --remote-allow-origins=* {more}'
+    )
     return subprocess.Popen([EXE, *args], env=e, startupinfo=subprocess.STARTUPINFO(dwFlags=1, wShowWindow=4))
 
 

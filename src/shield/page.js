@@ -3,26 +3,32 @@ try {
     const sheet = new CSSStyleSheet;
     sheet.replaceSync(css);
     if (css) document.adoptedStyleSheets.push(sheet);
-    const watch = f => {
+    const watch = (f, idle) => {
         let timer = 0;
         const todo = new Set;
+        const flush = () => { timer = 0; f(todo); todo.clear(); };
+        const sched = idle && window.requestIdleCallback ? () => requestIdleCallback(flush, { timeout: 150 }) : () => setTimeout(flush, 100);
         new MutationObserver(l => {
             for (const m of l) for (const n of m.addedNodes) if (n.nodeType == 1) todo.add(n);
-            if (todo.size) timer ||= setTimeout(() => { timer = 0; f(todo); todo.clear(); }, 100);
+            if (todo.size) timer ||= sched();
         }).observe(document, { childList: true, subtree: true });
     };
     const bridge = window.chrome?.webview;
     if (generic && self == top && bridge) {
         const post = bridge.postMessage.bind(bridge), seen = new Set;
+        const covered = (n, todo) => { for (let p = n.parentNode; p; p = p.parentNode) if (todo.has(p)) return true; return false; };
         watch(todo => {
             const classes = [], ids = [];
             const add = (list, mark, w) => { if (w && !seen.has(mark + w)) seen.add(mark + w), list.push(w); };
-            const look = e => { add(ids, '#', e.getAttribute('id')); for (const c of e.classList) add(classes, '.', c); };
-            for (const n of todo) if (n.isConnected && !todo.has(n.parentNode)) look(n), n.querySelectorAll('[class],[id]').forEach(look);
+            const look = e => {
+                add(ids, '#', e.getAttribute('id')); // e.id of a form can be a field in it that is called "id"
+                if (e.classList?.length) for (const c of e.classList) add(classes, '.', c);
+            };
+            for (const n of todo) if (n.isConnected && !covered(n, todo)) look(n), n.querySelectorAll('[class],[id]').forEach(look);
             if (classes.length || ids.length) post('aqualite-look' + JSON.stringify([classes, ids]));
             // some sites replace the whole list of style sheets
             if (css && !document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets.push(sheet);
-        });
+        }, true);
     }
     if (rules.length) {
         const test = t => { const r = /^\/(.+)\/([imsu]*)$/.exec(t); return r ? s => new RegExp(r[1], r[2]).test(s) : s => s.includes(t); };

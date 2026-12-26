@@ -198,6 +198,16 @@ impl Theme {
         (if self.dark { [11, 19, 28] } else { [5, 9, 13] }).map(|most| (0..=most).rev().map(mix).find(|c| contrast_of(self.dim, *c).min(contrast_of(self.text, *c)) >= 4.5).unwrap_or(self.page))
     }
 
+    /// A button under the mouse on something in the colour `back`, `down` while it is pressed: its colour and the one of its icon.
+    pub fn button(&self, back: u32, down: bool) -> (u32, u32) {
+        if self.plain() {
+            return (if down { self.accent } else { self.text }, self.bar);
+        }
+        // towards the text until it stands out
+        let fill = until(back, self.text, |c| contrast_of(c, back) >= if down { 1.5 } else { 1.25 });
+        (fill, until(self.text, if self.dark { 0xffffff } else { 0 }, |c| contrast_of(c, fill) >= 3.))
+    }
+
     /// For who needs strong contrasts: nothing just for looks.
     pub fn plain(&self) -> bool {
         self.name == "High contrast"
@@ -232,6 +242,13 @@ mod tests {
         check(t.accent_text, &[t.strip, t.private, t.hover], 3.);
         check(t.accent, &[t.bar, t.card, t.hover], 3.);
         check(t.off, &[t.strip, t.bar], 3.);
+        for back in [t.bar, t.hover] {
+            let [(up, icon), (down, pressed)] = [t.button(back, false), t.button(back, true)];
+            check(icon, &[up], 3.);
+            check(pressed, &[down], 3.);
+            check(up, &[back], 1.25);
+            check(down, &[back], 1.5);
+        }
     }
 
     #[test]

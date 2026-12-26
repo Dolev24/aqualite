@@ -1,15 +1,21 @@
-//! The dark reader: Dark Reader's own code runs in the pages (`src/dark/engine.js`, made by `darkreader/build.mjs`). This
+//! Lighting: dark pages, and the sliders for all of them. Dark Reader's own code runs in the pages (`src/dark/engine.js`, made by `darkreader/build.mjs`). This
 //! is what its background page does: it keeps the choices, in the same form, and tells each page which theme it gets and
-//! which of the many fixes are for that website.
+//! which of the many fixes are for that website. What the sliders do to pages that keep their own colours, and vibrance
+//! everywhere, needs none of that code: it is one filter over the page (`Prefs::cover`), and nothing while nothing is changed.
 use crate::{store::{not_saved, read_file, save_file, unread}, frames::push_others, app::Ev, web::{Options, Page, Script, TOKEN, at_home, is_panel, option, text}};
 use serde_json::{Value, json};
-use std::{cell::{Cell, RefCell}, path::{Path, PathBuf}, sync::LazyLock};
-use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, Microsoft::Web::WebView2::Win32::*};
+use std::{cell::{Cell, RefCell}, collections::HashSet, path::{Path, PathBuf}, sync::LazyLock};
+use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler, Microsoft::Web::WebView2::Win32::*};
 use windows::core::*;
 
 const ENGINE: &str = include_str!("dark/engine.js");
 /// Websites that are dark by themselves.
 const DARK_SITES: &str = include_str!("dark/dark-sites.config");
+/// Major sites that natively honour prefers-color-scheme: dark; verified at load by a tiny light-guard.
+const NATIVE_DARK: &[&str] = &["reddit.com", "x.com", "twitch.tv", "youtube.com", "github.com"];
+/// Fast little guard for sites expected to be natively dark: wakes full Dark Reader only if the page renders light.
+/// It takes `postMessage` before the page has a script, for itself and for the engine: the page could put its own there and read `KEY`.
+const DARK_PROBE: &str = r#"(()=>{if(window!=top)return;const k=KEY,w=window.chrome?.webview,say=w?.postMessage.bind(w),chk=()=>{const s=getComputedStyle,lum=e=>{if(!e)return -1;const m=/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/.exec(s(e).backgroundColor);return !m||m[4]==='0'?-1:(+m[1]*299+ +m[2]*587+ +m[3]*114)/1000};const l=lum(document.body)>=0?lum(document.body):lum(document.documentElement);if(l>140)say?.(k+'{"t":"wake"}')};Object.defineProperty(window,Symbol.for(SLOT+'-post'),{value:say});if(document.readyState=='loading')addEventListener('DOMContentLoaded',()=>setTimeout(chk,60),{once:true});else setTimeout(chk,60)})()"#;
 
 /// Begins every word from the engine. Unlike the way in, no page gets to see it.
 pub static KEY: LazyLock<String> = LazyLock::new(|| format!("dark-{:016x} ", std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0)));
@@ -20,11 +26,38 @@ pub struct Dark {
     on: Cell<bool>,
     /// Of the choices that it has.
     version: Cell<u32>,
-    grey: Cell<bool>,
+    /// What lies over it, and what a new document gets of that before it draws anything.
+    cover: RefCell<Cover>,
+    kept: RefCell<Cover>,
+    peek: Cell<bool>,
+    /// 0: no script, 1: full Dark Reader engine, 2: tiny light-guard probe.
+    mode: Cell<u8>,
     /// It has a dark theme of its own, so it is left alone.
     pub own: Cell<bool>,
     script: Script,
-    grey_script: Script,
+    cover_script: Script,
+}
+
+impl Dark {
+    pub fn is_probe(&self) -> bool {
+        self.mode.get() == 2
+    }
+
+    /// Update the registered script for an incoming navigation before the document is created.
+    pub fn prepare(&self, wv: &ICoreWebView2, url: &str) {
+        if !self.on.get() {
+            return;
+        }
+        let want = desired_mode(url);
+        self.own.set(want == 2);
+        if self.mode.replace(want) != want {
+            match want {
+                0 => remove_slot(wv, &self.script),
+                1 => set_slot(wv, &self.script, script()),
+                _ => set_slot(wv, &self.script, probe_script()),
+            }
+        }
+    }
 }
 
 // ---- addresses ----
@@ -198,13 +231,15 @@ fn within(from: u32, to: u32, now: u32) -> bool {
 pub struct Prefs {
     file: Option<PathBuf>,
     all: Value,
+    /// Hosts where the fast probe saw a light background in this session.
+    wake_hosts: HashSet<String>,
     /// Goes up when something changes.
     pub version: u32,
 }
 
 const LISTS: [&str; 2] = ["enabledFor", "disabledFor"];
 
-thread_local!(static PREFS: RefCell<Prefs> = RefCell::new(Prefs { file: None, all: defaults(), version: 0 }));
+thread_local!(static PREFS: RefCell<Prefs> = RefCell::new(Prefs { file: None, all: defaults(), wake_hosts: HashSet::new(), version: 0 }));
 
 /// Nothing inside may call into WebView2.
 pub fn with<R>(f: impl FnOnce(&mut Prefs) -> R) -> R {
@@ -213,7 +248,7 @@ pub fn with<R>(f: impl FnOnce(&mut Prefs) -> R) -> R {
 
 fn plain() -> Value {
     json!({
-        "mode": 1, "brightness": 100, "contrast": 100, "grayscale": 0, "sepia": 0, "useFont": false, "fontFamily": "Segoe UI", "textStroke": 0,
+        "mode": 1, "brightness": 100, "contrast": 100, "vibrance": 100, "grayscale": 0, "sepia": 0, "useFont": false, "fontFamily": "Segoe UI", "textStroke": 0,
         "engine": "dynamicTheme", "stylesheet": "", "darkSchemeBackgroundColor": "#181a1b", "darkSchemeTextColor": "#e8e6e3", "lightSchemeBackgroundColor": "#dcdad7",
         "lightSchemeTextColor": "#181a1b", "scrollbarColor": "", "selectionColor": "auto", "styleSystemControls": false, "lightColorScheme": "Default",
         "darkColorScheme": "Default", "immediateModify": false,
@@ -228,7 +263,7 @@ fn defaults() -> Value {
     };
     let own = ["*.officeapps.live.com", "*.sharepoint.com", "docs.google.com", "onedrive.live.com"].map(filtered);
     json!({
-        "theme": plain(), "customThemes": own,
+        "lighting": true, "theme": plain(), "customThemes": own,
         "enabledByDefault": true, "enabledFor": [], "disabledFor": [], "detectDarkTheme": true, "enableForPDF": true,
         "automation": { "enabled": false, "mode": "", "behavior": "OnOff" }, "time": { "activation": "18:00", "deactivation": "9:00" }, "location": { "latitude": null, "longitude": null },
     })
@@ -256,16 +291,25 @@ impl Prefs {
         let read = text.as_ref().and_then(|t| serde_json::from_str(t).ok());
         let old = read.is_none() && text.is_some(); // not when it only can't be read now
         self.all = read.unwrap_or_else(|| json!({}));
+        let new = self.all["lighting"].is_null();
         self.repair();
         self.file = (!private).then_some(file);
+        self.wake_hosts.clear();
+        let mut on = false;
         if old {
             let read = |f: &str| read_file(&dir.join(f)).unwrap_or_default();
             let settings = read("settings.txt");
             // only single sites were dark: they need the switch now
-            if self.take_over(&settings, &read("sites.txt")) && !private {
+            on = self.take_over(&settings, &read("sites.txt"));
+            if on && !private {
                 let rest: String = settings.lines().filter(|l| !l.starts_with("darken\t")).map(|l| format!("{l}\n")).collect();
                 save_file(&dir.join("settings.txt"), &format!("{rest}darken\t1\n"));
             }
+        }
+        if new && self.is_tuned("") {
+            // up to 0.6.11 the sliders did nothing while dark mode was off, and no page may look different by itself now
+            on |= self.flag_at("automation/enabled") || read_file(&dir.join("settings.txt")).is_some_and(|t| t.lines().any(|l| l == "darken\t1"));
+            self.all["lighting"] = on.into();
         }
     }
 
@@ -334,7 +378,7 @@ impl Prefs {
 
     /// Take the choices from a backup, and add its websites to the lists.
     pub fn restore(&mut self, from: &Path) {
-        let mut other = Self { file: None, all: Value::Null, version: 0 };
+        let mut other = Self { file: None, all: Value::Null, wake_hosts: HashSet::new(), version: 0 };
         other.init(from, true);
         for list in LISTS {
             let mut all = self.list(list);
@@ -347,11 +391,6 @@ impl Prefs {
 
     pub fn flag(&self, key: &str) -> bool {
         self.all[key] == true
-    }
-
-    /// Whether this website was picked by hand.
-    pub fn chosen(&self, url: &str) -> bool {
-        self.in_list("enabledFor", &Url::new(url))
     }
 
     pub fn flag_at(&self, path: &str) -> bool {
@@ -419,27 +458,107 @@ impl Prefs {
         self.save();
     }
 
-    /// Whether this website is to be darkened while the reader is on. `own`: it was found to be dark by itself.
-    pub fn takes(&self, url: &str, own: bool) -> bool {
+    /// Whether the user lets this website be changed at all.
+    pub fn allows(&self, url: &str) -> bool {
         let u = Url::new(url);
-        if is_closed(url) {
+        !is_closed(url) && if pdf(&u) { self.flag("enableForPDF") } else { self.in_list("enabledFor", &u) || self.flag("enabledByDefault") && !self.in_list("disabledFor", &u) }
+    }
+
+    /// Whether this site is expected to render natively dark under prefers-color-scheme: dark
+    /// so we can skip parsing the 142 KB Dark Reader engine and verify with a tiny light-guard.
+    pub fn may_be_native_dark(&self, url: &str) -> bool {
+        if !option(|o| o.dark) || !self.flag("detectDarkTheme") || at_home(url) {
             return false;
         }
-        if pdf(&u) {
-            return self.flag("enableForPDF");
+        let u = Url::new(url);
+        if u.scheme != "https" || u.host.is_empty() || pdf(&u) || self.in_list("enabledFor", &u) {
+            return false;
         }
-        let chosen = self.in_list("enabledFor", &u);
-        chosen || self.flag("enabledByDefault") && !in_dark_sites(&u) && !(own && self.flag("detectDarkTheme")) && !self.in_list("disabledFor", &u)
+        let h = u.host.to_ascii_lowercase();
+        if self.wake_hosts.contains(&h) {
+            return false;
+        }
+        NATIVE_DARK.iter().any(|n| h == *n || h.strip_prefix("www.") == Some(*n))
+    }
+
+    fn mark_light(&mut self, url: &str) {
+        self.wake_hosts.insert(Url::new(url).host.to_ascii_lowercase());
+    }
+
+    /// Whether it is to be darkened while dark mode is on. `own`: it was found to be dark by itself.
+    pub fn takes(&self, url: &str, own: bool) -> bool {
+        let u = Url::new(url);
+        self.allows(url) && (pdf(&u) || self.in_list("enabledFor", &u) || !in_dark_sites(&u) && !(own && self.flag("detectDarkTheme")))
+    }
+
+    /// Whether a slider is not where it began, or there is another font: something that shows without dark mode too.
+    pub fn is_tuned(&self, url: &str) -> bool {
+        let t = self.theme(url);
+        USUAL.iter().any(|(k, usual)| t[k].as_f64().is_some_and(|v| v != *usual)) || t["useFont"] == true
+    }
+
+    /// Dark mode was switched by hand: nothing else switches it from now on.
+    pub fn by_hand(&mut self, on: bool) {
+        if self.flag_at("automation/enabled") {
+            self.set("automation/enabled", false.into());
+        }
+        if on {
+            self.light();
+        }
+    }
+
+    /// Somebody uses it, so it is on.
+    pub fn light(&mut self) {
+        if !self.flag("lighting") {
+            self.set("lighting", true.into());
+        }
+    }
+
+    /// What lies over a page. The sliders are done here where it keeps its own colours, and by the engine where that darkens it.
+    /// `grey`: the setting for all websites. `theme`: another than what is chosen, while a slider moves.
+    fn cover(&self, url: &str, dark: bool, grey: bool, theme: Option<&Value>) -> Cover {
+        let grey = if grey { "grayscale(1) " } else { "" };
+        let (mut page, mut above, mut words) = (grey.to_string(), grey.to_string(), String::new());
+        if self.flag("lighting") && self.allows(url) {
+            let t = theme.unwrap_or(self.theme(url));
+            let level = |k: &str, filter: &str| {
+                let (v, usual) = (t[k].as_f64().unwrap_or(0.), USUAL.iter().find(|u| u.0 == k).map_or(0., |u| u.1));
+                if v == usual { String::new() } else { format!("{filter}({v}%) ") }
+            };
+            let vivid = level("vibrance", "saturate");
+            let sliders = || format!("{}{}{}{}", level("brightness", "brightness"), level("contrast", "contrast"), level("grayscale", "grayscale"), level("sepia", "sepia"));
+            above = format!("{vivid}{grey}");
+            page = match t["engine"].as_str() {
+                _ if !dark => format!("{vivid}{}{grey}", sliders()),
+                // the engine has a filter there itself, and there can be only one
+                Some("cssFilter") if !above.is_empty() => format!("{}{vivid}{}{grey}", if t["mode"] == 1 { "invert(1) hue-rotate(180deg) " } else { "" }, sliders()),
+                Some("svgFilter") if !above.is_empty() => format!("url(#dark-reader-filter) {above}"),
+                _ => above.clone(),
+            };
+            if !dark {
+                above = page.clone();
+                let (font, stroke) = (t["fontFamily"].as_str().filter(|_| t["useFont"] == true), t["textStroke"].as_f64().filter(|w| *w > 0.));
+                let font = font.map_or(String::new(), |f| format!("font-family:{}!important;", Value::from(f)));
+                let stroke = stroke.map_or(String::new(), |w| format!("-webkit-text-stroke:{w}px!important"));
+                if !font.is_empty() || !stroke.is_empty() {
+                    words = format!("*:not({ICONS}){{{font}{stroke}}}");
+                }
+            }
+        }
+        // dialogs, menus and a video on the whole screen are drawn above the page, where its filter doesn't reach
+        let rule = |on: &str, f: &str| if f.is_empty() { String::new() } else { format!("{on}{{filter:{}!important}}", f.trim_end()) };
+        [rule("html", &page) + &rule(":modal,:popover-open,:fullscreen", &above), words]
     }
 
     /// The button with the name of the website, as `toggleActiveTab` in Dark Reader.
-    pub fn switch_site(&mut self, url: &str, own: bool) {
+    /// `dark`: whether that is about dark mode, or about the sliders only.
+    pub fn switch_site(&mut self, url: &str, own: bool, dark: bool) {
         let u = Url::new(url);
         if pdf(&u) {
             return self.set("enableForPDF", (!self.flag("enableForPDF")).into());
         }
         let name = u.name();
-        let by_hand = !self.flag("enabledByDefault") || in_dark_sites(&u) || own && self.flag("detectDarkTheme");
+        let by_hand = !self.flag("enabledByDefault") || dark && (in_dark_sites(&u) || own && self.flag("detectDarkTheme"));
         if by_hand || self.list("enabledFor").contains(&name) {
             self.switch_in("enabledFor", &name);
         }
@@ -499,10 +618,6 @@ fn in_dark_sites(u: &Url) -> bool {
     DARK_SITES.lines().any(|l| may_fit(l, tail) && fits(u, l.trim()))
 }
 
-pub fn is_dark_by_itself(url: &str) -> bool {
-    in_dark_sites(&Url::new(url))
-}
-
 /// The name of a website as Dark Reader writes it.
 pub fn name_of(url: &str) -> String {
     let u = Url::new(url);
@@ -519,16 +634,59 @@ fn script() -> String {
     format!("(()=>{{const run={};run({},{},{})}})()", ENGINE.split_once('\n').map_or("", |e| e.1).trim(), Value::from(KEY.as_str()), Value::from(slot()), with(|p| p.all["theme"]["mode"] == 1))
 }
 
+fn probe_script() -> String {
+    DARK_PROBE.replace("KEY", &Value::from(KEY.as_str()).to_string()).replace("SLOT", &Value::from(slot()).to_string())
+}
+
+fn desired_mode(url: &str) -> u8 {
+    if url.is_empty() || !with(|p| p.takes(url, false)) {
+        0
+    } else if with(|p| p.may_be_native_dark(url)) {
+        2
+    } else {
+        1
+    }
+}
+
+fn remove_slot(wv: &ICoreWebView2, slot: &Script) {
+    if let Some(old) = slot.replace(None) {
+        let _ = unsafe { wv.RemoveScriptToExecuteOnDocumentCreated(&old) };
+    }
+}
+
+fn set_slot(wv: &ICoreWebView2, slot: &Script, js: String) {
+    let (wv2, slot) = (wv.clone(), slot.clone());
+    let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, id| {
+        if let Some(old) = slot.replace(Some(HSTRING::from(id))) {
+            let _ = unsafe { wv2.RemoveScriptToExecuteOnDocumentCreated(&old) };
+        }
+        Ok(())
+    }));
+    let _ = unsafe { wv.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(js), &done) };
+}
+
 /// Hands an answer to the engine in a frame.
 fn say(what: &Value) -> String {
     format!("window[Symbol.for('{}')]?.({what})", slot())
 }
 
-const GREY: &str = "((k,on)=>{let s=window[k];if(!s){if(!on)return;s=new CSSStyleSheet;s.replaceSync('html{filter:grayscale(1)!important}');Object.defineProperty(window,k,{value:s})}
-if(window==top){const a=document.adoptedStyleSheets.filter(x=>x!=s);document.adoptedStyleSheets=on?[...a,s]:a}})";
+/// Styles for the page itself, and for the words in all its frames.
+type Cover = [String; 2];
 
-fn grey(on: bool) -> String {
-    format!("{GREY}(Symbol.for('grey-{}'),{on})", *TOKEN)
+/// Where a slider changes nothing, and all that shows without the engine.
+const USUAL: [(&str, f64); 6] = [("brightness", 100.), ("contrast", 100.), ("vibrance", 100.), ("sepia", 0.), ("grayscale", 0.), ("textStroke", 0.)];
+
+/// Keep their font, as in Dark Reader's generators/text-style.ts: code, and letters that are pictures.
+const ICONS: &str = r#"pre,pre *,:is(code,kbd,samp),:is(code,kbd,samp) *,[aria-hidden="true"],[class*="fa-"],.fa,.fab,.fad,.fal,.far,.fas,.fass,.fasr,.fat,.icofont,[style*="font-"],[class*="icon"],[class*="Icon"],[class*="symbol"],[class*="Symbol"],.glyphicon,mu,[class*="mu-"],.typcn,[class*="vjs-"]"#;
+
+/// Sheets that no rule of the page forbids. The engine finds them by their key, and leaves them alone. Some pages put a list of
+/// their own in place of all sheets while they load, so these come back then.
+const COVER: &str = "((k,css)=>{let o=window[k];if(!o){if(!css.join(''))return;o={s:css.map(()=>new CSSStyleSheet),c:['',''],put(){const now=[...document.adoptedStyleSheets],to=[...now.filter(s=>!o.s.includes(s)),...o.s.filter((s,i)=>o.c[i])];
+if(now.length!=to.length||now.some((s,i)=>s!=to[i]))document.adoptedStyleSheets=to}};Object.defineProperty(window,k,{value:o});document.addEventListener('DOMContentLoaded',o.put);addEventListener('load',o.put)}
+if(window!=top)css[0]='';css.forEach((c,i)=>{if(c!=o.c[i])o.s[i].replaceSync(o.c[i]=c)});o.put()})";
+
+fn put(cover: &Cover) -> String {
+    format!("{COVER}(Symbol.for('{}-cover'),{})", slot(), json!(cover))
 }
 
 /// One word from the engine: the frame that asks, and how to answer it.
@@ -561,37 +719,87 @@ impl Page {
             return; // pop-ups of extensions keep their own colours
         }
         let d = &self.dark;
-        let (on, version, gray) = option(|o: &Options| (o.darken, o.dark_version, o.grey));
-        if d.grey.replace(gray) != gray {
-            self.run_everywhere(&HSTRING::from(grey(gray)), || None);
-            self.keep_script(&d.grey_script, if gray { grey(true) } else { String::new() });
-        }
+        let (on, version) = option(|o: &Options| (o.darken, o.dark_version));
         let (was, old) = (d.on.replace(on), d.version.replace(version));
-        if was != on || on && old != version {
-            let js = if on { script() } else { String::new() };
-            // a page that is there already gets it now, or asks again
-            if !on {
-                self.run_everywhere(&HSTRING::from(say(&json!({ "off": true }))), || None);
-            } else if !is_closed(&self.address()) {
-                let again = format!("window[Symbol.for('{}')]?.()", slot());
-                self.run_everywhere(&HSTRING::from(if was { &again } else { &js }), || None);
+        let url = self.address();
+        let want = if on { desired_mode(&url) } else { 0 };
+        let prev_mode = d.mode.get();
+        if was != on || on && (old != version || prev_mode != want) {
+            d.mode.set(want);
+            if want == 2 {
+                d.own.set(true);
+            } else if prev_mode == 2 {
+                d.own.set(false);
             }
-            self.keep_script(&d.script, js);
+            if want == 0 {
+                if prev_mode == 1 || was && !on {
+                    self.run_everywhere(&HSTRING::from(say(&json!({ "off": true }))), || None);
+                }
+                self.clear_script(&d.script);
+            } else if want == 2 {
+                if prev_mode == 1 {
+                    self.run_everywhere(&HSTRING::from(say(&json!({ "off": true }))), || None);
+                }
+                self.keep_script(&d.script, probe_script());
+            } else {
+                let js = script();
+                if !url.is_empty() && !is_closed(&url) {
+                    let again = format!("window[Symbol.for('{}')]?.()", slot());
+                    self.run_everywhere(&HSTRING::from(if prev_mode == 1 { &again } else { &js }), || None);
+                }
+                self.keep_script(&d.script, js);
+            }
         }
         self.backdrop();
     }
 
+    /// Lay over the page what belongs there. `theme`: only for as long as a slider moves.
+    fn cover(&self, theme: Option<&Value>) {
+        self.cover_at(&self.address(), theme);
+    }
+
+    fn cover_at(&self, url: &str, theme: Option<&Value>) {
+        if is_panel(self.id) {
+            return;
+        }
+        let d = &self.dark;
+        let (dark, grey) = (self.is_dark(url), option(|o: &Options| o.grey));
+        let new = with(|p| p.cover(if d.peek.get() { "" } else { url }, dark, grey, theme));
+        if *d.cover.borrow() != new {
+            self.run_everywhere(&HSTRING::from(put(&new)), || None);
+            d.cover.replace(new.clone());
+        }
+        if theme.is_none() && !d.peek.get() && *d.kept.borrow() != new {
+            self.keep_script(&d.cover_script, if new.concat().is_empty() { String::new() } else { put(&new) });
+            d.kept.replace(new);
+        }
+    }
+
+    /// A new document is there. It has what the one before had, which can be another website.
+    pub fn new_document(&self) {
+        if !self.dark.is_probe() {
+            self.dark.own.set(false);
+        }
+        self.dark.cover.replace(self.dark.kept.borrow().clone());
+        self.cover(None);
+    }
+
     /// Other colours for as long as a slider moves. The engine draws them when it gets to it, and leaves out what came in between.
-    pub fn darken_live(&self, theme: &Value) {
-        if self.dark.on.get() {
+    /// `engine`: whether it has something to do with this slider.
+    pub fn darken_live(&self, theme: &Value, engine: bool) {
+        if engine && self.dark.on.get() {
             self.run_everywhere(&HSTRING::from(say(&json!({ "live": theme }))), || None);
         }
+        self.cover(Some(theme));
     }
 
     /// The website's own colours, for as long as somebody looks at them.
     pub fn peek(&self, on: bool) {
+        if self.dark.peek.replace(on) == on {
+            return;
+        }
         self.run_everywhere(&HSTRING::from(say(&json!({ "peek": on }))), || None);
-        if on { self.stand_on(false) } else { self.backdrop() }
+        self.backdrop();
     }
 
     fn address(&self) -> String {
@@ -600,9 +808,17 @@ impl Page {
 
     /// Back brought a page as it was: it may have missed something.
     pub fn darken_again(&self) {
-        self.dark.own.set(false);
-        self.run_everywhere(&HSTRING::from(if self.dark.on.get() { script() } else { say(&json!({ "off": true })) }), || None);
-        self.run_everywhere(&HSTRING::from(grey(self.dark.grey.get())), || None);
+        let url = self.address();
+        if self.dark.on.get() {
+            self.dark.prepare(&self.wv, &url);
+        }
+        let mode = if self.dark.on.get() { self.dark.mode.get() } else { 0 };
+        if mode != 2 {
+            self.dark.own.set(false);
+        }
+        self.run_everywhere(&HSTRING::from(if mode == 1 { script() } else { say(&json!({ "off": true })) }), || None);
+        self.cover(None);
+        self.run_everywhere(&HSTRING::from(put(&self.dark.cover.borrow())), || None);
     }
 
     /// Whether what is open here is darkened.
@@ -617,7 +833,9 @@ impl Page {
 
     /// For a page that is about to open: a new tab has no address yet, and would be white until then.
     pub fn backdrop_for(&self, url: &str) {
-        self.stand_on(self.is_dark(url) && with(|p| p.theme(url)["mode"] == 1));
+        self.cover_at(url, None);
+        let dark = self.is_dark(url) || self.dark.on.get() && with(|p| p.may_be_native_dark(url));
+        self.stand_on(!self.dark.peek.get() && dark && with(|p| p.theme(url)["mode"] == 1));
     }
 
     fn stand_on(&self, dark: bool) {
@@ -645,6 +863,20 @@ impl Page {
             Some("own") => {
                 self.dark.own.set(true);
                 self.run_everywhere(&HSTRING::from(say(&json!({ "off": true }))), || None);
+                self.cover(None);
+                true
+            }
+            Some("wake") => {
+                let url = self.address();
+                with(|p| p.mark_light(&url));
+                self.dark.own.set(false);
+                if self.dark.on.get() && with(|p| p.takes(&url, false)) {
+                    self.dark.mode.set(1);
+                    let js = script();
+                    self.run_everywhere(&HSTRING::from(&js), || None);
+                    self.keep_script(&self.dark.script, js);
+                }
+                self.cover(None);
                 true
             }
             Some("get") => {
@@ -729,7 +961,7 @@ mod tests {
         let (file, settings, old) = (dir.join("dark.json"), dir.join("settings.txt"), r#"{"disabledFor":["a.com"]}"#);
         fs::write(&file, old).unwrap();
         fs::write(&settings, "brightness\t2\n").unwrap();
-        let mut p = Prefs { file: None, all: Value::Null, version: 0 };
+        let mut p = Prefs { file: None, all: Value::Null, wake_hosts: HashSet::new(), version: 0 };
         let hold = crate::store::held(&file);
         p.init(&dir, false);
         p.set("detectDarkTheme", false.into());
@@ -748,7 +980,7 @@ mod tests {
     }
 
     fn fresh() -> Prefs {
-        Prefs { file: None, all: defaults(), version: 0 }
+        Prefs { file: None, all: defaults(), wake_hosts: HashSet::new(), version: 0 }
     }
 
     #[test]
@@ -773,20 +1005,47 @@ mod tests {
     #[test]
     fn a_website_is_switched() {
         let (mut p, url) = (fresh(), "https://www.example.com:81/x");
-        p.switch_site(url, false);
+        p.switch_site(url, false, true);
         assert!(p.list("disabledFor") == ["www.example.com:81"] && !p.takes(url, false));
-        p.switch_site(url, false);
+        p.switch_site(url, false, true);
         assert!(p.list("disabledFor").is_empty() && p.takes(url, false));
         // one that is dark by itself is darkened when the user says so
-        p.switch_site(url, true);
+        p.switch_site(url, true, true);
         assert!(p.list("enabledFor") == ["www.example.com:81"] && p.takes(url, true));
-        p.switch_site(url, true);
+        p.switch_site(url, true, true);
         p.set("enabledByDefault", false.into());
         assert!(!p.takes(url, false));
-        p.switch_site(url, false);
+        p.switch_site(url, false, true);
         assert!(p.takes(url, false));
-        p.switch_site("https://x.org/a.pdf", false);
+        p.switch_site("https://x.org/a.pdf", false, true);
         assert!(!p.flag("enableForPDF") && !p.takes("https://x.org/a.pdf", false));
+    }
+
+    #[test]
+    fn pages_that_keep_their_colours_have_the_sliders_too() {
+        let (mut p, url) = (fresh(), "https://a.com/");
+        assert_eq!(p.cover(url, false, false, None).concat() + &p.cover(url, true, false, None).concat(), "");
+        p.change_theme(url, "brightness", 80.into());
+        p.change_theme(url, "vibrance", 130.into());
+        let above = |f: &str| format!(":modal,:popover-open,:fullscreen{{filter:{f}!important}}");
+        let all = |f: &str| format!("html{{filter:{f}!important}}{}", above(f));
+        assert_eq!(p.cover(url, false, false, None)[0], all("saturate(130%) brightness(80%)"));
+        assert_eq!(p.cover(url, false, true, None)[0], all("saturate(130%) brightness(80%) grayscale(1)"));
+        // the engine does the others
+        assert_eq!(p.cover(url, true, false, None)[0], all("saturate(130%)"));
+        p.change_theme(url, "engine", "cssFilter".into());
+        assert_eq!(p.cover(url, true, false, None)[0], "html{filter:invert(1) hue-rotate(180deg) saturate(130%) brightness(80%)!important}".to_string() + &above("saturate(130%)"));
+        p.change_theme(url, "vibrance", 100.into());
+        assert_eq!(p.cover(url, true, false, None)[0], "");
+        p.change_theme(url, "textStroke", 0.3.into());
+        assert!(p.cover(url, false, false, None)[1].ends_with("{-webkit-text-stroke:0.3px!important}") && p.cover(url, true, false, None)[1].is_empty());
+        // left out by the user, and all of it off
+        p.switch_site(url, false, false);
+        assert!(p.list("disabledFor") == ["a.com"] && p.cover(url, false, false, None).concat().is_empty());
+        p.switch_site(url, true, false);
+        assert!(p.list("disabledFor").is_empty() && p.list("enabledFor").is_empty() && !p.cover(url, false, false, None).concat().is_empty());
+        p.set("lighting", false.into());
+        assert!(p.cover(url, false, false, None).concat().is_empty() && p.cover(url, false, true, None)[0] == all("grayscale(1)"));
     }
 
     #[test]
@@ -860,5 +1119,24 @@ mod tests {
         assert!(night(52.52, 13.4, at(2, 35)) && !night(52.52, 13.4, at(2, 50)) && !night(52.52, 13.4, at(19, 25)) && night(52.52, 13.4, at(19, 42)));
         // it doesn't set in the north, nor rise in the south
         assert!(!night(78., 15., at(0, 0)) && night(-78., 15., at(12, 0)));
+    }
+
+    #[test]
+    fn native_dark_fast_path() {
+        let _ = crate::web::set_options(crate::web::Options { dark: true, ..Default::default() });
+        let mut p = fresh();
+        assert!(p.may_be_native_dark("https://www.reddit.com/"));
+        assert!(p.may_be_native_dark("https://x.com/home"));
+        assert!(p.may_be_native_dark("https://www.twitch.tv/"));
+        assert!(p.may_be_native_dark("https://www.youtube.com/"));
+        // localhost and non-https are never fast-pathed
+        assert!(!p.may_be_native_dark("http://127.0.0.1:8080/own"));
+        assert!(!p.may_be_native_dark("https://example.com/"));
+        // found to be light after all
+        p.mark_light("https://x.com/home");
+        assert!(!p.may_be_native_dark("https://x.com/other"));
+        // explicit enabledFor forces full Dark Reader even on known dark sites
+        p.set("enabledFor", json!(["reddit.com"]));
+        assert!(!p.may_be_native_dark("https://www.reddit.com/"));
     }
 }

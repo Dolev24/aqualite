@@ -19,18 +19,19 @@ about 10 MB. Pages are drawn by WebView2, the Chromium engine that comes with Wi
   and visited pages, shows Google's suggestions while you type (or those of DuckDuckGo, Brave or Ecosia; never in private
   windows, and Settings can turn it off), does sums (`12*7`), searches one website (`:w whale` for Wikipedia) and finds every command
   (`> dark`). Six search engines, or your own. Drag text from a page to the tabs to search for it.
-- **A head start.** A site you visit often starts loading while you type its address or point at it on a new tab, so it is
+- **A head start.** A site you visit often starts loading while you type its address or point at it, so it is
   there sooner. Never in private windows.
 - **Ad and tracker blocking** with Brave's filter engine, EasyList, EasyPrivacy and uBlock's lists. They refresh
   every four days. Click the shield to allow ads on a site (a middle click does it at once), or to hide a part of a page for good. Cookie notices, social
   buttons and other annoyances can be blocked too. Your own rules go in `my-filters.txt` (Settings, Blocking).
-- **Sleeping tabs.** Background tabs are frozen after 30 seconds and shut down after 5 minutes, and load again
+- **Sleeping tabs.** Background tabs are frozen after 15 seconds and shut down after 5 minutes, and load again
   when you open them. "Memory saver" in Settings has two milder choices, and lets you set each time yourself, a memory
   limit, and sites that stay loaded. More is saved on battery, during games and while the window is minimised. Tabs that
   play sound, are downloading, or hold something you typed are not shut down.
-- **Dark mode, built in.** It has the engine of the [Dark Reader](https://github.com/darkreader/darkreader) extension with its
-  fixes for thousands of websites, so pages look the same as with that, and the same choices, under the moon in the toolbar (a middle click on it switches this site): brightness,
-  contrast, sepia, grayscale, fonts, a list of sites, settings for one site, and hours, sunset or Windows to switch it on.
+- **Lighting and dark mode, built in.** The moon in the toolbar has sliders for brightness, contrast, vibrance, sepia and grayscale
+  that work on every page, and pages in their original colours, dark or light. Dark mode has the engine of the [Dark Reader](https://github.com/darkreader/darkreader) extension with its
+  fixes for thousands of websites, so pages look the same as with that, and the same choices: fonts, a list of sites, settings for one site, and hours, sunset or Windows
+  to switch it on. A middle click on the moon switches this site.
   The page follows a slider while it moves, and a double-click sets it back. Hold the eye to see a page's own colours.
   Alt+Shift+D is for all websites, Alt+Shift+A for the one in front. Pop-ups of extensions keep their own colours.
 - **Page tools:** reader view, read aloud, translate a whole page in place, also what loads later (on this PC, right-click the button for languages, or to always translate one), or the words you select (in a small box, on this PC, or with DeepL and your own key), QR code, screenshots of the screen or
@@ -124,6 +125,7 @@ A copy you build yourself looks for updates here too, and would be replaced by t
 | `src/app/privacy.rs`, `extra.rs`, `bar.rs` | Cookies page, safety check and locking; smaller tools; the address bar |
 | `src/app/ahead.rs` | Starting the engine, and loading a site, before it is asked for |
 | `src/app/drop.rs`, `access.rs`, `webapps.rs` | What is dropped on the window, screen readers, the list of site apps |
+| `src/app/slide.rs` | The tabs making room when one is opened, and moving into the gap when one is closed |
 | `src/app/scroll.rs` | Scrolling and keyboard movement in those pages |
 | `src/app/library.rs` | Downloads, notes, undo, import, backup, clearing |
 | `src/app/site.rs` | Everything for one site: its menu, zoom, permissions, secure address, page tools |
@@ -134,7 +136,7 @@ A copy you build yourself looks for updates here too, and would be replaced by t
 | `src/app/unmark.rs` | The card that asks before the star removes a bookmark |
 | `src/app/volume.rs` | The speaker button, its slider and the list of all tabs |
 | `src/web.rs` | Everything that talks to WebView2 |
-| `src/dark.rs`, `src/dark/`, `src/app/dark.rs` | Dark mode: what Dark Reader does in the background, its own code for the pages and lists, the menu under the moon |
+| `src/dark.rs`, `src/dark/`, `src/app/dark.rs` | Lighting: the filter over pages, what Dark Reader does in the background, its own code for the pages and lists, the menu under the moon |
 | `darkreader/` | Makes `src/dark/` out of a newer version of Dark Reader. Not needed for building |
 | `src/cursor.rs`, `src/cursor.js` | The mouse cursors to choose from, for the window and for pages |
 | `src/volume.js` | Runs in every page and scales what it plays |

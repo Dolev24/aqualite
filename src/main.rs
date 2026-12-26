@@ -58,6 +58,7 @@ pub const TIMER_CLOCK: usize = 8;
 pub const TIMER_LEAVE: usize = 9;
 pub const TIMER_PEEK: usize = 10;
 pub const TIMER_AHEAD: usize = 13;
+pub const TIMER_SLIDE: usize = 14;
 
 /// What every window of this program has in common.
 struct Setup {
@@ -76,6 +77,13 @@ fn step_scroll(hwnd: HWND) {
     });
     if let Some(list) = list {
         let _ = unsafe { UpdateWindow(list) };
+    }
+}
+
+/// The same for the tabs, after one was opened or closed.
+fn step_slide(hwnd: HWND) {
+    if frames::change(hwnd, App::slide_step).is_some() {
+        let _ = unsafe { UpdateWindow(hwnd) };
     }
 }
 
@@ -198,9 +206,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_RBUTTONUP => push(Ev::RightClick(point(lp))),
             WM_PAINT => {
+                frames::change(hwnd, App::aim_slide);
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
-                let drawn = read_at(hwnd, |a| a.paint(dc)).is_some();
+                let drawn = read_at(hwnd, |a| a.paint(dc, ps.rcPaint)).is_some();
                 let _ = EndPaint(hwnd, &ps);
                 if !drawn {
                     push(Ev::Repaint);
@@ -267,10 +276,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_MBUTTONUP => push(Ev::MiddleClick(point(lp))),
             WM_LBUTTONUP => {
-                push(Ev::Released);
+                push(Ev::Released(true));
                 let _ = ReleaseCapture();
             }
-            WM_CAPTURECHANGED if HWND(lp.0 as _) != hwnd => push(Ev::Released),
+            WM_CAPTURECHANGED if HWND(lp.0 as _) != hwnd => push(Ev::Released(false)),
             WM_MOVING => {
                 towed(hwnd, &mut *(lp.0 as *mut RECT));
                 return LRESULT(1);
@@ -280,7 +289,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if wp.0 & 0xffff != 0 {
                     frames::used(hwnd);
                 } else if read_at(hwnd, App::pulling).flatten().is_some() {
-                    push(Ev::Released);
+                    push(Ev::Released(false));
                 }
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
@@ -334,6 +343,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_TIMER if wp.0 == TIMER_NOTICE => push(Ev::NoticeOver),
             WM_TIMER if wp.0 == TIMER_SCROLL => step_scroll(hwnd),
+            WM_TIMER if wp.0 == TIMER_SLIDE => step_slide(hwnd),
             WM_TIMER if wp.0 == TIMER_SLEEP => push(Ev::SleepCheck),
             WM_TIMER if wp.0 == TIMER_CLOCK => push(Ev::Tick),
             WM_TIMER if wp.0 == TIMER_KEY => push(Ev::KeyTimeout),
@@ -648,8 +658,10 @@ fn own_key(msg: &MSG) -> bool {
                 push(Ev::RowSlide(point(msg.lParam).x));
                 return true;
             }
-            PRESSED.set(Some(point(msg.lParam)));
+            let at = point(msg.lParam);
+            PRESSED.set(Some(at));
             HELD.set(true);
+            push(Ev::RowPress(at));
             true
         }
         WM_LBUTTONUP if msg.hwnd == list && SLIDES.take() => {
@@ -755,7 +767,7 @@ pub fn make_window(bare: bool) -> Result<HWND> {
                 return Err(e);
             }
         }
-        SetTimer(Some(hwnd), TIMER_SLEEP, 20_000, None);
+        SetTimer(Some(hwnd), TIMER_SLEEP, 5_000, None);
         Ok(hwnd)
     }
 }
@@ -844,9 +856,9 @@ fn main() -> Result<()> {
 
         let mut msg = MSG::default();
         loop {
-            // one step of a scroll for each picture on the screen, but keys and mouse always go first
-            if let Some(h) = frames::find(|h, a| a.scrolling().then_some(h)) && !PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE).as_bool() {
-                step_scroll(h);
+            // one step of what moves for each picture on the screen, but keys and mouse always go first
+            if let Some((h, slides)) = frames::find(|h, a| (a.sliding() || a.scrolling()).then(|| (h, a.sliding()))) && !PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE).as_bool() {
+                if slides { step_slide(h) } else { step_scroll(h) }
                 if DwmFlush().is_err() {
                     std::thread::sleep(std::time::Duration::from_millis(8));
                 }

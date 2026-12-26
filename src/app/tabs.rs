@@ -34,7 +34,7 @@ impl App {
     }
 
     pub(super) fn add_tab(&mut self, at: usize, kind: Kind, url: String) -> u32 {
-        let id = next_id();
+        let (id, places) = (next_id(), self.before_slide(&[]));
         let at = at.clamp(self.pins(), self.tabs.len());
         // in the middle of a group: it belongs there
         let group = match (at.checked_sub(1).and_then(|i| self.tabs.get(i)), self.tabs.get(at)) {
@@ -48,6 +48,7 @@ impl App {
             visited: String::new(), waiting: false, player: false, volume: 0.5, sound: Volume::default(), site_muted: false, jar: 0, pinned: false, group,
             zoom: 1., speed: 1., insecure: None, picking: false, offers: (false, false), live: None, original: None, ahead: None,
         });
+        self.open_slide(places, id);
         id
     }
 
@@ -121,6 +122,12 @@ impl App {
             old.last_used = Instant::now();
         }
         let moved = i != self.active;
+        if moved && self.on(Setting::Trim) && self.last_pressure.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+            if let Some(p) = self.tabs.get(self.active).filter(|t| t.is_site() && !t.loading && !t.suspended).and_then(Tab::page) {
+                self.last_pressure = Some(Instant::now());
+                p.pressure_moderate();
+            }
+        }
         if moved && self.on(Setting::AutoPip) {
             for (at, out) in [(self.active, true), (i, false)] {
                 if let Some(t) = self.tabs.get(at).filter(|t| t.is_site()) && let Some(p) = t.page() {
@@ -220,7 +227,7 @@ impl App {
     }
 
     pub(super) fn remove_tab(&mut self, i: usize) {
-        let before = self.closed.len();
+        let (before, places) = (self.closed.len(), self.before_slide(&[self.tabs[i].id]));
         let t = self.take_out(i);
         if self.closed.len() > before {
             self.save_closed();
@@ -248,6 +255,8 @@ impl App {
             self.active -= (i < self.active) as usize;
             self.layout();
         }
+        self.start_slide(places);
+        self.aim_again();
     }
 
     pub(super) fn save_closed(&mut self) {
@@ -261,6 +270,7 @@ impl App {
     /// Close several at once, which can be undone. The ones that are downloading stay.
     pub(super) fn close_many(&mut self, ids: Vec<u32>) {
         let ids: Vec<u32> = ids.into_iter().filter(|id| !self.downloads_in(*id)).collect();
+        let places = self.before_slide(&ids);
         let stays = |t: &&Tab| !ids.contains(&t.id);
         let next = self.tabs[self.active..].iter().find(stays).or(self.tabs[..self.active].iter().rev().find(stays)).map(|t| t.id);
         let next = next.unwrap_or_else(|| self.add_tab(self.tabs.len(), Kind::Home, String::new()));
@@ -273,6 +283,8 @@ impl App {
             }
         }
         self.layout();
+        self.start_slide(places);
+        self.aim_again();
         if sites > 0 {
             self.save_closed();
             self.undo = Some(Undo::Tabs(sites.min(CLOSED_MAX)));
@@ -542,15 +554,41 @@ impl App {
             How::Window => self.between(Between::Open(New::Open(url))),
             _ if self.bare => self.send_to_normal(Ev::OpenAt(url.clone(), How::Tab), New::Open(url)),
             How::Tab | How::Back | How::End | How::Side => {
-                let id = self.add_from(from, url, how);
+                let want_jar = self.jar_for(&url).unwrap_or_else(|| self.tab(from).map_or(0, |t| t.jar));
+                let scout = self.take_scout_for_tab(&url, want_jar);
+                let mut id = self.add_from(from, url, how);
+                let mut visited = false;
+                if let Some(s) = scout {
+                    visited = s.visited;
+                    let new_id = s.id;
+                    if let Some(t) = self.tab(id) {
+                        t.view = s.view;
+                        t.url = s.url;
+                        t.title = s.title;
+                        t.loading = s.loading;
+                        t.can_back = s.can_back;
+                        t.can_forward = s.can_forward;
+                        t.zoom = s.zoom;
+                        t.icon = s.icon;
+                    }
+                    self.rename_tab(id, new_id);
+                    id = new_id;
+                    self.fit_site(id);
+                    self.apply_sound(id);
+                }
                 match how {
                     How::Back | How::End if self.on(Setting::Jump) => self.select_id(id),
                     How::Tab => self.select_id(id),
                     How::Side => self.pair_up(from, id),
                     _ => {
-                        self.start_page(id, None);
+                        if self.tab(id).is_some_and(|t| matches!(t.view, View::None)) {
+                            self.start_page(id, None);
+                        }
                         self.layout();
                     }
+                }
+                if visited {
+                    self.handle(Ev::Visited(id));
                 }
             }
         }
@@ -717,7 +755,15 @@ impl App {
     }
 
     fn jar_of(&self, id: u32) -> u8 {
-        if id == self.engine.id { 0 } else if is_panel(id) { self.panel_jar } else { self.tabs.iter().find(|t| t.id == id).map_or(0, |t| t.jar) }
+        if id == self.engine.id {
+            0
+        } else if is_panel(id) {
+            self.panel_jar
+        } else if let Some(s) = self.scout.as_ref().filter(|s| s.id == id) {
+            s.jar
+        } else {
+            self.tabs.iter().find(|t| t.id == id).map_or(0, |t| t.jar)
+        }
     }
 
     fn parent(&self, id: u32) -> HWND {
@@ -731,6 +777,9 @@ impl App {
         }
         if matches!(self.engine.view, View::Starting(_)) {
             waiting.push(self.engine.id);
+        }
+        if let Some(s) = self.scout.as_ref().filter(|s| matches!(s.view, View::Starting(_))) {
+            waiting.push(s.id);
         }
         match res {
             Ok(env) => {
@@ -754,6 +803,9 @@ impl App {
             self.panel = View::None;
             self.jobs.clear();
             tell("The page engine didn't start. Close other programs and try again.".into());
+        } else if self.scout.as_ref().is_some_and(|s| s.id == id) {
+            self.drop_scout();
+            return;
         }
         let popup = self.tab(id).and_then(Tab::drop_page);
         if let Some(popup) = popup.filter(|p| self.is_live(p.opener)) {
@@ -781,6 +833,22 @@ impl App {
             self.panel = View::Live(page);
             return self.next_job();
         }
+        if let Some(url) = self.scout.as_ref().filter(|s| s.id == id && matches!(s.view, View::Starting(_))).map(|s| s.url.clone()) {
+            let _ = unsafe { page.ctrl.SetParentWindow(self.hwnd) };
+            let zoom = self.wanted_zoom(&url) as f64 / 100.;
+            if (zoom - 1.).abs() > 0.004 {
+                page.zoom(zoom);
+            }
+            page.set_sound(1., 0, true);
+            page.backdrop_for(&url);
+            page.show(self.scout_rect());
+            page.open(&url);
+            if let Some(s) = self.scout.as_mut().filter(|s| s.id == id) {
+                s.zoom = zoom;
+                s.view = View::Live(page);
+            }
+            return;
+        }
         // the tab can have moved while its page was starting
         let _ = unsafe { page.ctrl.SetParentWindow(self.hwnd) };
         let size = ZOOMS[self.store.settings.get(Setting::Zoom).min(ZOOMS.len() - 1)];
@@ -798,7 +866,10 @@ impl App {
         let Some(page) = self.tabs.iter().find(|t| t.id == id).and_then(Tab::page) else { return };
         page.backdrop_for(if let View::Starting(Some(popup)) = &view { &popup.url } else { &url });
         match view {
-            View::Starting(Some(popup)) if self.is_live(popup.opener) => popup.finish(Some(page)),
+            View::Starting(Some(popup)) if self.is_live(popup.opener) => {
+                page.prepare_dark(&popup.url);
+                popup.finish(Some(page));
+            }
             // its opener is gone. Only a website may be opened for another page
             View::Starting(Some(popup)) if popup.url.starts_with("https://") || popup.url.starts_with("http://") => page.open(&popup.url),
             View::Starting(Some(_)) => {}
@@ -979,6 +1050,7 @@ impl App {
         let shown: Vec<u32> = self.beside().iter().copied().chain(self.front().map(|t| t.id)).chain(self.docked()).collect();
         let away = game || self.parked || self.minimised() && self.on(Setting::Minimised);
         let busy: Vec<u32> = self.busy_tabs();
+        let mut dropped = false;
         for t in &mut self.tabs {
             let (idle, front) = (t.last_used.elapsed(), shown.contains(&t.id));
             let Some(p) = t.page() else { continue };
@@ -987,18 +1059,27 @@ impl App {
             }
             if t.waiting && !front && idle >= after && !p.playing() {
                 t.drop_page(); // an offline channel has nothing to keep
+                dropped = true;
                 continue;
             }
-            if front && !away || idle < after || busy.contains(&t.id) || sites::with(|s| s.has(&t.url, sites::AWAKE)) {
+            if front && !away || idle < after || (t.loading && t.title.is_empty()) || busy.contains(&t.id) || sites::with(|s| s.has(&t.url, sites::AWAKE)) {
                 continue;
             }
             if p.playing() {
                 t.last_used = Instant::now();
             } else if !t.suspended {
-                p.check_unsaved(t.id);
+                if t.typed == Typed::Fields {
+                    p.check_unsaved(t.id);
+                } else {
+                    p.check_scroll(t.id);
+                }
             } else if idle > close && !t.unsaved && !front {
                 t.drop_page();
+                dropped = true;
             }
+        }
+        if dropped && self.on(Setting::Trim) {
+            system::trim_self();
         }
         self.repaint();
     }

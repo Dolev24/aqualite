@@ -374,6 +374,9 @@ impl App {
     /// The mouse went down on something in the bookmarks bar. What a click does waits until the button is up.
     pub(super) fn hold_mark(&mut self, part: Part, from: POINT) {
         self.drop_state.held = self.mark_of(part).map(|what| Held { part, what, from, at: from, moved: false, ghost: None });
+        if let Part::Bookmark(i) = part && let Some(url) = self.store.bookmarks.get(i).map(|b| b.url.clone()) {
+            self.rush_ahead(&url);
+        }
     }
 
     /// Something of the bookmarks bar as it looks there, see-through, and not shown yet.
@@ -407,9 +410,13 @@ impl App {
     pub(super) fn pull_mark(&mut self, p: POINT) -> bool {
         let Some(held) = &mut self.drop_state.held else { return false };
         held.at = p;
+        let was_moved = held.moved;
         held.moved |= far(held.from, p);
         if held.moved {
             let (folders, new) = (matches!(held.what, Mark::Page(_)), held.ghost.is_none().then_some((held.part, held.from)));
+            if !was_moved {
+                self.drop_ahead();
+            }
             if let Some((part, from)) = new {
                 let ghost = self.ghost(part, from);
                 if let Some(held) = &mut self.drop_state.held {

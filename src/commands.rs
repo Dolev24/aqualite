@@ -90,7 +90,7 @@ pub const COMMANDS: &[Command] = &[
     c(PAGE, Speed(-5), "Play video slower", "", "speed playback", Page),
     c(PAGE, DarkPage, "Dark mode on this site, or not", "Alt+Shift+A", "dark reader mode night black", Page),
     c(PAGE, DarkAll, "Turn dark mode on or off", "Alt+Shift+D", "dark reader mode night black", Nothing),
-    c(PAGE, DarkMenu, "Dark mode menu", "", "dark reader brightness contrast sepia automation night", Nothing),
+    c(PAGE, DarkMenu, "Lighting menu", "", "dark mode reader brightness contrast vibrance saturation sepia warm automation night", Nothing),
     c(PAGE, AllowCopy, "Allow copying and right-click", "", "force select paste blocked", Page),
     c(PAGE, Unstick, "Remove floating bars", "", "sticky header overlay banner kill", Page),
     c(PAGE, HidePart, "Hide a part of this page", "", "block element zap picker", Page),

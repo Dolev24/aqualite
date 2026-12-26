@@ -765,6 +765,26 @@ impl App {
         }
     }
 
+    /// Mouse went down on a row/tile: kick off preloading immediately before mouse-up.
+    pub(super) fn row_press(&mut self, p: POINT) {
+        let Some(i) = self.row_at(p).filter(|i| !self.rows[*i].head) else { return };
+        let (r, at) = (&self.rows[i], self.row_rect(i));
+        let x = at.right - p.x;
+        if r.tile {
+            if r.gone.is_some() && x < self.px(28) && p.y < at.top + self.px(28) {
+                return;
+            }
+        } else {
+            let cross = if r.gone.is_some() || r.more { self.px(40) } else { 0 };
+            if x < cross || (r.on.is_some() && x < cross + self.px(56)) {
+                return;
+            }
+        }
+        if let Act::Open(url) = self.rows[i].act.clone() {
+            self.rush_ahead(&url);
+        }
+    }
+
     /// One highlight for mouse and keyboard.
     pub(super) fn hover_row(&self, p: POINT) {
         if let Some(i) = self.row_at(p).filter(|i| !self.rows[*i].head && self.selected_row() != Some(*i)) {
@@ -1287,8 +1307,36 @@ impl App {
         (title, hint.into())
     }
 
-    /// The memory page and the limit both wait for this.
+    /// The memory page, the limit, and frozen-renderer working-set trimming all wait for this.
     pub(super) fn processes_known(&mut self, list: Vec<Process>) {
+        if std::mem::take(&mut self.trim_frozen) && self.on(Setting::Trim) {
+            let mut live_tabs: Vec<(String, bool)> = self.tabs.iter().filter(|t| t.page().is_some())
+                .map(|t| (t.url.clone(), t.suspended && !self.in_view(t.id))).collect();
+            if let Some(s) = &self.scout {
+                live_tabs.push((s.url.clone(), false));
+            }
+            frames::find(|h, a| -> Option<()> {
+                if h != self.hwnd {
+                    live_tabs.extend(a.tabs.iter().filter(|t| t.page().is_some()).map(|t| (t.url.clone(), t.suspended && !a.in_view(t.id))));
+                    if let Some(s) = &a.scout {
+                        live_tabs.push((s.url.clone(), false));
+                    }
+                }
+                None
+            });
+            for p in list.iter().filter(|p| p.renderer) {
+                let web_urls: Vec<&str> = p.pages.iter().chain(&p.owners).map(String::as_str)
+                    .filter(|u| u.starts_with("http://") || u.starts_with("https://")).collect();
+                if web_urls.is_empty() {
+                    continue;
+                }
+                let has_live = web_urls.iter().any(|u| live_tabs.iter().any(|(tu, frozen)| !*frozen && same_site(tu, u)));
+                let has_frozen = web_urls.iter().any(|u| live_tabs.iter().any(|(tu, frozen)| *frozen && same_site(tu, u)));
+                if has_frozen && !has_live {
+                    system::trim_process(p.id);
+                }
+            }
+        }
         self.processes = list.into_iter().map(|p| (p.id, system::memory(p.id), p.pages)).collect();
         if self.front().is_some_and(|t| t.kind == Kind::Memory) {
             self.refill();
@@ -1325,6 +1373,15 @@ impl App {
         });
         out
     }
+}
+
+/// Whether two web addresses belong to the same site (ignoring `www.` and subdomain nesting).
+fn same_site(a: &str, b: &str) -> bool {
+    let (a, b) = (host(a).trim_start_matches("www."), host(b).trim_start_matches("www."));
+    let nested = |long: &str, short: &str| long.len() > short.len()
+        && long.as_bytes()[long.len() - short.len() - 1] == b'.'
+        && long[long.len() - short.len()..].eq_ignore_ascii_case(short);
+    !a.is_empty() && !b.is_empty() && (a.eq_ignore_ascii_case(b) || nested(a, b) || nested(b, a))
 }
 
 fn command_row(c: &Command) -> Row {
@@ -1396,6 +1453,16 @@ mod tests {
         assert!(matches(&words(""), "", ""));
         assert!(begins(&words("clo dup"), "Close duplicate tabs", "") && begins(&words("ram"), "Memory", "task ram"));
         assert!(!begins(&words("ose"), "Close tab", ""));
+    }
+
+    #[test]
+    fn site_matching_for_trim() {
+        assert!(same_site("https://www.reddit.com/", "https://reddit.com/r/rust"));
+        assert!(same_site("https://x.com/i/flow/login", "https://x.com/"));
+        assert!(same_site("https://player.twitch.tv/", "https://www.twitch.tv/"));
+        assert!(!same_site("https://notx.com/", "https://x.com/"));
+        assert!(!same_site("https://www.youtube.com/", "https://www.reddit.com/"));
+        assert!(!same_site("about:blank", "https://x.com/"));
     }
 
     #[test]

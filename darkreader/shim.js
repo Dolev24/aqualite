@@ -4,8 +4,8 @@
 const slot = Symbol.for(SLOT);
 if (window[slot]) return window[slot]();
 if (!/^(https?|file|ftp|about|blob|data):$/.test(location.protocol)) return;
-// before the page can put something else in their place
-const post = window.chrome?.webview?.postMessage.bind(window.chrome.webview), nativeFetch = window.fetch;
+// before the page can put something else in their place. The light check kept the first one, when the engine comes later
+const post = window[Symbol.for(SLOT + '-post')] ?? window.chrome?.webview?.postMessage.bind(window.chrome.webview), nativeFetch = window.fetch;
 if (!post) return;
 const listed = Object.getOwnPropertyDescriptor(Document.prototype, 'styleSheets').get, allSheets = () => listed.call(document);
 const adopted = [Document, ShadowRoot].map((c) => Object.getOwnPropertyDescriptor(c.prototype, 'adoptedStyleSheets').get);
@@ -108,7 +108,8 @@ const arrange = () => {
 };
 const plan = () => { if (!planned) planned = true, queueMicrotask(arrange) };
 const watch = new MutationObserver(plan);
-const isMine = (sheet) => sheets.has(sheet);
+// What `dark.rs` lays over pages by itself isn't the page's either
+const cover = Symbol.for(SLOT + '-cover'), isMine = (sheet) => sheets.has(sheet) || !!window[cover]?.s.includes(sheet);
 const makeSheet = () => {
     const sheet = new CSSStyleSheet;
     made.add(sheet);

@@ -51,13 +51,26 @@ const NO_AUTOPLAY: &str = r#"if(location.host!='player.twitch.tv'||location.hash
 P.play=function(){return ok()?p.call(this):Promise.reject(new DOMException('play() needs a click first','NotAllowedError'))};
 addEventListener('play',e=>{if(!ok()&&e.target instanceof HTMLMediaElement)e.target.pause()},true)}"#;
 
-/// The engine fetches a page of this site, only its text, once the mouse rests on a link to it. Not what does something
-/// when it is fetched, or is a file. A site that swaps its pages with a script of its own has no use for it.
-const LINKS: &str = r#"(()=>{const e=document.createElement('script');e.type='speculationrules';
+/// Pause muted autoplay videos when a tab goes into the background, and resume them on return.
+/// Never touches audible videos, audio elements, Picture-in-Picture, the Twitch waiting player, or a camera or call:
+/// some sites send on what such a video shows.
+const PAUSE_MUTED: &str = r#"document.addEventListener('visibilitychange',()=>{if(location.host=='player.twitch.tv')return;if(document.hidden){for(const v of document.querySelectorAll('video'))if(!v.paused&&!v.srcObject&&(v.muted||v.volume==0)&&document.pictureInPictureElement!=v){v.__aqP=1;v.pause()}}else{for(const v of document.querySelectorAll('video'))if(v.__aqP){delete v.__aqP;v.play().catch(()=>{})}}})"#;
+
+/// Speculative loading on hover: preconnects cross-origin HTTPS links (DNS+TCP+TLS only) on pointer enter,
+/// and fetches a page of this site, only its text, once the mouse rests on a link to it: none of its scripts run before the click.
+/// Not what does something when it is fetched, or is a file. A site that swaps its pages with a script of its own has no use for it.
+const LINKS: &str = r#"(()=>{const orig=location.origin,pc=new Set;
+document.addEventListener('pointerenter',ev=>{const a=ev.target?.closest?.('a[href]');if(!a)return;
+try{const u=new URL(a.href);if(u.protocol=='https:'&&u.origin!=orig&&!pc.has(u.origin)&&pc.size<6){
+pc.add(u.origin);const l=document.createElement('link');l.rel='preconnect';l.href=u.origin;document.head?.append(l);
+setTimeout(()=>{l.remove();pc.delete(u.origin)},15000)}}catch{}},true);
+if(['x.com','www.twitch.tv','www.youtube.com'].includes(location.host))return;
+const own=[...document.scripts].some(s=>s.type=='speculationrules');if(own)return;
+const e=document.createElement('script');e.type='speculationrules';
 const words='RISKY'.split(',').map(w=>`[href*="${w}" i]`);
 const files='zip,7z,rar,gz,exe,msi,iso,dmg,apk,img,bin,pdf,epub,mp3,mp4,mkv,csv,xlsx,docx,pptx,torrent'.split(',').map(w=>`[href$=".${w}" i]`);
 e.textContent=JSON.stringify({prefetch:[{source:'document',where:{and:[{href_matches:'/*'},{not:{selector_matches:['[href*="?"]','[download]','[rel~=nofollow]','[onclick]',...words,...files].join()}}]},eagerness:'moderate'}]});
-const own=[...document.scripts].some(s=>s.type=='speculationrules');if(own)return;document.head?.append(e);const at=location.pathname;
+document.head?.append(e);const at=location.pathname;
 navigation.addEventListener('currententrychange',c=>{if(c.navigationType=='push'&&location.pathname!=at)e.remove()})})()"#;
 
 const UNDERLINE: &str = "{const s=new CSSStyleSheet;s.replaceSync('a[href]{text-decoration:underline!important}');document.adoptedStyleSheets.push(s)}";
@@ -169,11 +182,27 @@ thread_local! {
     static OPTIONS: RefCell<Options> = RefCell::default();
     /// Goes up when they change.
     static VERSION: Cell<u32> = const { Cell::new(0) };
+    /// Last options version synced to each profile jar (avoids repeating profile-wide COM setters on every tab).
+    static PROFILE_SYNCED: RefCell<std::collections::HashMap<u8, u32>> = RefCell::default();
     static ENGINE: RefCell<Option<ICoreWebView2Environment>> = const { RefCell::new(None) };
     static STARTING: Cell<bool> = const { Cell::new(false) };
     /// Windows has brought a newer engine than the one that runs.
     pub static NEWER: Cell<bool> = const { Cell::new(false) };
 }
+
+/// Combined static scripts registered once per tab instead of four separate COM calls.
+static BASE_PANEL: LazyLock<HSTRING> = LazyLock::new(|| {
+    let twitch_low = format!("(()=>{{if(location.host!='player.twitch.tv'||location.hash!='{}')return;const g=Storage.prototype.getItem;\
+        Storage.prototype.getItem=function(k){{return k=='video-quality'?'{{\"default\":\"160p30\"}}':g.call(this,k)}}}})()", twitch::MARK);
+    HSTRING::from(format!("{REPORTS};\n{twitch_low};\n{STORE_BUTTON}"))
+});
+
+static BASE_TAB: LazyLock<HSTRING> = LazyLock::new(|| {
+    let twitch_low = format!("(()=>{{if(location.host!='player.twitch.tv'||location.hash!='{}')return;const g=Storage.prototype.getItem;\
+        Storage.prototype.getItem=function(k){{return k=='video-quality'?'{{\"default\":\"160p30\"}}':g.call(this,k)}}}})()", twitch::MARK);
+    let vol = include_str!("volume.js").replace("TOKEN", &TOKEN);
+    HSTRING::from(format!("{REPORTS};\n{twitch_low};\n{STORE_BUTTON};\n{PAUSE_MUTED};\n{vol}"))
+});
 
 /// The page engine, which all windows share. Empty until it has started.
 pub fn engine() -> Option<ICoreWebView2Environment> {
@@ -183,12 +212,16 @@ pub fn engine() -> Option<ICoreWebView2Environment> {
 /// It has started, or it is gone.
 pub fn engine_is(env: Option<ICoreWebView2Environment>) {
     STARTING.set(false);
+    if env.is_none() {
+        PROFILE_SYNCED.with_borrow_mut(|m| m.clear());
+    }
     ENGINE.set(env);
 }
 
 /// Nothing may start until `engine_is` is told that the old one has ended: it would only join that one.
 pub fn engine_leaves() {
     ENGINE.set(None);
+    PROFILE_SYNCED.with_borrow_mut(|m| m.clear());
     STARTING.set(true);
 }
 
@@ -239,12 +272,13 @@ fn better(url: &str, o: &Options) -> Option<String> {
 /// One running page.
 pub struct Page {
     pub id: u32,
+    jar: u8,
     pub ctrl: ICoreWebView2Controller,
     pub wv: ICoreWebView2,
     sound: Rc<Sound>,
     /// The registered `prefs` script.
     prefs: Script,
-    pub dark: Dark,
+    pub dark: Rc<Dark>,
     pub cursor: crate::cursor::Shown,
 }
 
@@ -348,10 +382,13 @@ pub fn permit_name(kind: i32) -> &'static str {
     PERMITS.iter().find(|p| p.0.0 == kind).map_or("Something else", |p| p.1)
 }
 
-/// One process of the engine: its id and the addresses of the pages in it.
+/// One process of the engine: its id, whether it is a renderer, the top-level pages in it,
+/// and the top-level pages that own subframes hosted in it.
 pub struct Process {
     pub id: u32,
+    pub renderer: bool,
     pub pages: Vec<String>,
+    pub owners: Vec<String>,
 }
 
 /// A page asked for a new window; WebView2 waits until we give it one.
@@ -419,11 +456,22 @@ pub fn create_env(dir: &std::path::Path, how: Engine) -> Result<()> {
     let options = CoreWebView2EnvironmentOptions::default();
     unsafe {
         options.set_are_browser_extensions_enabled(how.extensions);
-        // scripts take a quarter less memory in all, for a little less speed in heavy ones
-        let mut more = "--js-flags=--optimize-for-size".to_string();
-        // Back shows the page before as it was, one for each tab, instead of loading it again. WebView2 leaves that off, and
-        // throws those pages away whenever another tab is hidden or saves memory, unless its simulated shortage is off too
-        more += " --enable-features=BackForwardCache,BackForwardCacheSize:cache_size/1/foreground_cache_size/1 --disable-features=msWebView2SimulateMemoryPressureWhenInactive";
+        // Low-RAM engine flags: compact V8 heaps, shared same-site renderers (cross-site isolation stays on),
+        // aggressive background timer throttling, PartitionAlloc reclamation, and unused Chromium services off.
+        // Back-Forward Cache stays on (one entry per tab) with WebView2's inactive eviction disabled.
+        let mut more = concat!(
+            "--enable-low-end-device-mode",
+            " --js-flags=--optimize-for-size,--max-semi-space-size=2",
+            " --process-per-site",
+            // the engine's own updates stay on: they bring the lists of revoked certificates and trackers, and what protected video needs
+            " --disable-sync --disable-domain-reliability --disable-default-apps --disable-crash-reporter --disable-breakpad",
+            " --enable-features=BackForwardCache,BackForwardCacheSize:cache_size/1/foreground_cache_size/1,",
+            "QuickIntensiveWakeUpThrottlingAfterLoading,IntensiveWakeUpThrottling,StopInBackground,",
+            "PartitionAllocMemoryReclaimer,PartitionAllocUsePoolOffsetFreelists,TrimOnMemoryPressure",
+            " --disable-features=msWebView2SimulateMemoryPressureWhenInactive,SpareRendererForSitePerProcess,",
+            "MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationTargetPrediction,",
+            "AutofillServerCommunication,Translate,LiveCaption,InterestFeedContentSuggestions",
+        ).to_string();
         if !how.gpu {
             more += " --disable-gpu";
         }
@@ -493,7 +541,7 @@ pub fn create_page(env: &ICoreWebView2Environment, hwnd: HWND, id: u32, private:
             if let Ok(s) = unsafe { wv.Settings() } {
                 let _ = unsafe { s.SetAreHostObjectsAllowed(false) };
             }
-            let page = Page { id, ctrl, wv, sound: Rc::new(Sound { factor: Cell::new(1.), tone: Cell::new(0), frames: RefCell::default(), script: Script::default() }), prefs: Script::default(), dark: Dark::default(), cursor: Default::default() };
+            let page = Page { id, jar, ctrl, wv, sound: Rc::new(Sound { factor: Cell::new(1.), tone: Cell::new(0), frames: RefCell::default(), script: Script::default() }), prefs: Script::default(), dark: Rc::new(Dark::default()), cursor: Default::default() };
             page.wire(&e, id, private, jar)?;
             page.apply();
             Ok(page)
@@ -691,29 +739,26 @@ impl Page {
         let wv = &self.wv;
         let mut t = 0i64;
         unsafe {
-            wv.cast::<ICoreWebView2_22>()?.AddWebResourceRequestedFilterWithRequestSourceKinds(
-                w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)?;
+            let wv22 = wv.cast::<ICoreWebView2_22>()?;
+            for pat in [w!("http://*"), w!("https://*")] {
+                wv22.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    pat, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)?;
+            }
             self.wire_menu(id)?;
             let env = env.clone();
             wv.add_WebResourceRequested(&WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut c = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
                 args.ResourceContext(&mut c)?;
-                if shield::answer(&env, &args, id, kind(c))? {
+                let req = args.Request()?;
+                if shield::answer(&env, &args, &req, id, kind(c))? {
                     push(Ev::Blocked(id));
                 } else if option(|o| o.gpc) {
-                    args.Request()?.Headers()?.SetHeader(w!("Sec-GPC"), w!("1"))?;
+                    req.Headers()?.SetHeader(w!("Sec-GPC"), w!("1"))?;
                 }
                 Ok(())
             })), &mut t)?;
-            wv.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(REPORTS), None::<&ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>)?;
-            // The sound of a waiting Twitch tab: have the player pick its lightest stream.
-            wv.AddScriptToExecuteOnDocumentCreated(
-                &HSTRING::from(format!("(()=>{{if(location.host!='player.twitch.tv'||location.hash!='{}')return;const g=Storage.prototype.getItem;\
-                    Storage.prototype.getItem=function(k){{return k=='video-quality'?'{{\"default\":\"160p30\"}}':g.call(this,k)}}}})()", twitch::MARK)),
-                None::<&ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>)?;
-            // "Add to Chrome" in the Chrome Web Store only works in Chrome. Take the button over.
-            wv.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(STORE_BUTTON), None::<&ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>)?;
+            wv.AddScriptToExecuteOnDocumentCreated(if is_panel(id) { &*BASE_PANEL } else { &*BASE_TAB }, None::<&ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>)?;
             wv.add_WebMessageReceived(&WebMessageReceivedEventHandler::create(Box::new(move |wv, args| {
                 // any page can send messages: only the store may ask, and the user is always asked after that
                 if let Some(a) = args {
@@ -749,6 +794,7 @@ impl Page {
             if let Ok(s) = wv.Settings()?.cast::<ICoreWebView2Settings2>() {
                 OWN_AGENT.get_or_init(|| text(|p| s.UserAgent(p)));
             }
+            let dark = self.dark.clone();
             wv.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |wv, args| {
                 let (Some(wv), Some(a)) = (wv, args) else { return Ok(()) };
                 let url = text(|p| a.Uri(p));
@@ -771,8 +817,12 @@ impl Page {
                 wv.Settings()?.SetIsScriptEnabled(!sites::with(|s| s.has(&url, sites::NO_SCRIPTS)))?;
                 if !is_panel(id) && set_agent(&wv, &url) && !posts.as_bool() {
                     a.SetCancel(true)?;
+                    dark.prepare(&wv, &url);
                     shield::open(&wv, &url);
                     return Ok(());
+                }
+                if !is_panel(id) {
+                    dark.prepare(&wv, &url);
                 }
                 shield::starting(&wv, id, &a, false);
                 push(Ev::Loading(id, true));
@@ -1077,9 +1127,17 @@ impl Page {
         let _ = unsafe { self.wv.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(js), &done) };
     }
 
+    /// Remove a script previously registered with `keep_script` without adding an empty replacement.
+    pub fn clear_script(&self, slot: &Script) {
+        if let Some(old) = slot.replace(None) {
+            let _ = unsafe { self.wv.RemoveScriptToExecuteOnDocumentCreated(&old) };
+        }
+    }
+
     /// Bring the page in line with `Options`. Some of it shows only once the page is loaded again.
     pub fn apply(&self) {
         let o = option(Options::clone);
+        let ver = VERSION.get();
         self.trim(o.trim);
         self.keep_script(&self.prefs, prefs(&o));
         self.darken();
@@ -1092,12 +1150,17 @@ impl Page {
                 // the engine keeps passwords itself, encrypted for this Windows user, and asks before saving one
                 s.SetIsPasswordAutosaveEnabled(o.passwords && !o.private)?;
                 s.SetIsGeneralAutofillEnabled(o.forms && !o.private)?;
-                let p = self.profile()?;
-                p.SetPreferredColorScheme(if o.dark { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK } else { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT })?;
-                if !o.downloads.is_empty() {
-                    p.SetDefaultDownloadFolderPath(&HSTRING::from(&o.downloads))?;
+                let need_profile = PROFILE_SYNCED.with_borrow(|m| m.get(&self.jar) != Some(&ver));
+                if need_profile {
+                    let p = self.profile()?;
+                    p.SetPreferredColorScheme(if o.dark { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK } else { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT })?;
+                    if !o.downloads.is_empty() {
+                        p.SetDefaultDownloadFolderPath(&HSTRING::from(&o.downloads))?;
+                    }
+                    p.cast::<ICoreWebView2Profile3>()?.SetPreferredTrackingPreventionLevel([COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT][o.tracking.min(2)])?;
+                    PROFILE_SYNCED.with_borrow_mut(|m| { m.insert(self.jar, ver); });
                 }
-                p.cast::<ICoreWebView2Profile3>()?.SetPreferredTrackingPreventionLevel([COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT][o.tracking.min(2)])
+                Ok(())
             }
         };
         let _ = set();
@@ -1279,8 +1342,6 @@ impl Page {
         crate::sound::name_sessions(self.browser());
         let (wv, mut t) = (&self.wv, 0i64);
         unsafe {
-            wv.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(include_str!("volume.js").replace("TOKEN", &TOKEN)),
-                None::<&ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>)?;
             wv.cast::<ICoreWebView2_8>()?.add_IsDocumentPlayingAudioChanged(&IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |wv, _| {
                 if let Some(wv) = wv.and_then(|w| w.cast::<ICoreWebView2_8>().ok()) {
                     push(Ev::Sound(Input::Playing(id, flag(|b| wv.IsDocumentPlayingAudio(b)))));
@@ -1346,7 +1407,16 @@ impl Page {
 
     pub fn open(&self, url: &str) {
         set_agent(&self.wv, url);
+        if !is_panel(self.id) {
+            self.dark.prepare(&self.wv, url);
+        }
         shield::open(&self.wv, url);
+    }
+
+    pub fn prepare_dark(&self, url: &str) {
+        if !is_panel(self.id) {
+            self.dark.prepare(&self.wv, url);
+        }
     }
 
     /// Open an extension's pop-up as if it belonged to the tab showing `site`.
@@ -1385,6 +1455,12 @@ impl Page {
         }
     }
 
+    /// Ask the engine to release decoded image, font, and allocator caches at the moderate level,
+    /// which keeps Back-Forward Cache intact and avoids scroll stalls.
+    pub fn pressure_moderate(&self) {
+        self.command("Memory.simulatePressureNotification", r#"{"level":"moderate"}"#);
+    }
+
     pub fn focus(&self) {
         let _ = unsafe { self.ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
     }
@@ -1395,6 +1471,16 @@ impl Page {
 
     pub fn close(&self) {
         let _ = unsafe { self.ctrl.Close() };
+    }
+
+    /// Fast idle check when nothing was typed in form fields: reads scroll position without scanning the DOM.
+    pub fn check_scroll(&self, id: u32) {
+        let done = ExecuteScriptCompletedHandler::create(Box::new(move |res, json| {
+            let y = res.ok().and_then(|_| json.trim().parse::<i64>().ok()).unwrap_or(0);
+            push(Ev::Idle(id, false, y));
+            Ok(())
+        }));
+        let _ = unsafe { self.wv.ExecuteScript(w!("Math.round(scrollY)"), &done) };
     }
 
     /// Ask the page whether its fields hold anything and how far it is scrolled, then report `Ev::Idle`.
@@ -1671,20 +1757,35 @@ pub fn processes(env: &ICoreWebView2Environment) -> Result<()> {
                 list.Count(&mut n)?;
                 for i in 0..n {
                     let p = list.GetValueAtIndex(i)?;
-                    let mut id = 0;
-                    p.ProcessInfo()?.ProcessId(&mut id)?;
-                    let (mut pages, mut more) = (vec![], BOOL(0));
+                    let info = p.ProcessInfo()?;
+                    let (mut id, mut kind) = (0, COREWEBVIEW2_PROCESS_KIND_BROWSER);
+                    info.ProcessId(&mut id)?;
+                    let _ = info.Kind(&mut kind);
+                    let renderer = kind == COREWEBVIEW2_PROCESS_KIND_RENDERER;
+                    let (mut pages, mut owners, mut more) = (vec![], vec![], BOOL(0));
                     let frames = p.AssociatedFrameInfos()?.GetIterator()?;
                     frames.HasCurrent(&mut more)?;
                     while more.as_bool() {
                         let f = frames.GetCurrent()?;
-                        // only whole pages, not the frames in them
-                        if f.cast::<ICoreWebView2FrameInfo2>().is_ok_and(|f| f.ParentFrameInfo().is_err()) {
-                            pages.push(text(|p| f.Source(p)));
+                        if let Ok(f2) = f.cast::<ICoreWebView2FrameInfo2>() {
+                            match f2.ParentFrameInfo() {
+                                Err(_) => pages.push(text(|p| f.Source(p))),
+                                Ok(mut top) if renderer => {
+                                    for _ in 0..16 {
+                                        let Ok(up) = top.cast::<ICoreWebView2FrameInfo2>().and_then(|x| x.ParentFrameInfo()) else { break };
+                                        top = up;
+                                    }
+                                    let url = text(|p| top.Source(p));
+                                    if !url.is_empty() && !owners.contains(&url) {
+                                        owners.push(url);
+                                    }
+                                }
+                                Ok(_) => {}
+                            }
                         }
                         frames.MoveNext(&mut more)?;
                     }
-                    out.push(Process { id: id as u32, pages });
+                    out.push(Process { id: id as u32, renderer, pages, owners });
                 }
             }
         }

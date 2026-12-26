@@ -204,7 +204,7 @@ impl App {
         self.shine();
         unsafe {
             self.free_fonts();
-            let dpi = GetDpiForWindow(self.hwnd) as i32;
+            let dpi = self.dpi();
             // what has a fixed place can only grow so far
             let font = |size: i32, most: i32, name| CreateFontW(-size * dpi * self.scale.min(most) / 9600, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, name);
             self.font = font(14, 225, w!("Segoe UI Semibold"));
@@ -288,30 +288,36 @@ impl App {
 
     // ---- the window ----
 
-    pub fn paint(&self, screen: HDC) {
+    /// `clip`: the part that is out of date. Only that is drawn, so that tabs can move without the page being drawn too.
+    pub fn paint(&self, screen: HDC, clip: RECT) {
         let all = self.client();
         let Some(tab) = self.front() else { return };
         // draw off-screen first so nothing flickers
         let only_top = tab.kind == Kind::Web && tab.page().is_some() && self.column() == 0 && self.beside().is_empty() && self.docked().is_none();
-        let h = if only_top { self.content().top } else { all.bottom };
-        if h <= 0 {
+        let (w, h) = (all.right.min(clip.right), if only_top { self.content().top } else { all.bottom }.min(clip.bottom));
+        if w <= 0 || h <= 0 {
             return;
         }
         unsafe {
             let dc = CreateCompatibleDC(Some(screen));
-            let bmp = canvas(screen, all.right, h);
+            let bmp = canvas(screen, w, h);
             let old = SelectObject(dc, bmp.into());
-            self.draw(dc, all, tab);
-            let _ = BitBlt(screen, 0, 0, all.right, h, Some(dc), 0, 0, SRCCOPY);
+            self.draw(dc, all, tab, clip);
+            let _ = BitBlt(screen, 0, 0, w, h, Some(dc), 0, 0, SRCCOPY);
             SelectObject(dc, old);
             let _ = DeleteObject(bmp.into());
             let _ = DeleteDC(dc);
         }
     }
 
-    fn draw(&self, dc: HDC, all: RECT, tab: &Tab) {
-        let (th, p) = (self.theme, |v| self.px(v));
-        let strip = if self.store.private { th.private } else { th.strip };
+    /// What the tabs stand on.
+    pub(super) fn strip_colour(&self) -> u32 {
+        if self.store.private { self.theme.private } else { self.theme.strip }
+    }
+
+    fn draw(&self, dc: HDC, all: RECT, tab: &Tab, clip: RECT) {
+        let (th, p, strip) = (self.theme, |v| self.px(v), self.strip_colour());
+        let meets = |r: &RECT| r.left < clip.right && r.right > clip.left && r.top < clip.bottom && r.bottom > clip.top;
         fill(dc, all, th.bar);
         if self.bars() {
             fill(dc, self.strip_area(), strip);
@@ -343,15 +349,26 @@ impl App {
             self.label(dc, tab.label(), self.tab, th.text, RECT { left: left + p(6), top: 0, right: right - p(6), bottom: self.strip_h() }, DT_LEFT);
         }
         let mut parts = self.parts();
+        let slid = self.on_the_way(&mut parts);
+        for (pic, r, inside) in &slid.ghosts {
+            slide::within(dc, slid.room.filter(|_| *inside), || slide::draw_ghost(dc, *pic, *r));
+        }
         let others = self.carry(&mut parts);
-        for (n, (part, r)) in parts.into_iter().enumerate() {
-            if n >= others && matches!(part, Part::Tab(_)) {
-                fill(dc, r, strip); // only the front tab has a background of its own
-            }
-            self.draw_part(dc, part, r, tab);
-            if self.focus == Some(self.lasting(part)) {
-                ring(dc, r, p(6), p(2), th.accent_text);
-            }
+        for (n, (part, r)) in parts.into_iter().enumerate().filter(|x| meets(&x.1.1)) {
+            let inside = match part {
+                Part::Tab(i) | Part::CloseTab(i) | Part::Mute(i) => !self.tabs[i].pinned,
+                part => matches!(part, Part::Group(_)),
+            };
+            let own = slid.growing.iter().find(|g| g.0 == n).map(|g| g.1);
+            slide::within(dc, slid.room.filter(|_| inside), || slide::within(dc, own, || {
+                if n >= others && matches!(part, Part::Tab(_)) || slid.fresh.contains(&n) {
+                    fill(dc, r, strip); // only the front tab has a background of its own
+                }
+                self.draw_part(dc, part, r, tab);
+                if self.focus == Some(self.lasting(part)) {
+                    ring(dc, r, p(6), p(2), th.accent_text);
+                }
+            }));
         }
         // where what is being dragged would land
         match self.drop_state.mark {
@@ -359,7 +376,7 @@ impl App {
             Some((r, false)) => fill(dc, r, th.accent_text),
             None => {}
         }
-        if !(tab.kind == Kind::Web && (tab.page().is_some() || tab.loading)) && self.beside().is_empty() {
+        if !(tab.kind == Kind::Web && (tab.page().is_some() || tab.loading)) && self.beside().is_empty() && meets(&self.content()) {
             self.draw_page_top(dc, tab);
         }
     }
@@ -381,6 +398,11 @@ impl App {
         };
         match part {
             Part::Tab(i) => self.draw_tab(dc, i, r),
+            Part::CloseTab(i) if hot => {
+                let (back, color) = th.button(if i == self.active { th.bar } else { th.hover }, self.cross == Some(self.tabs[i].id));
+                fill_round(dc, r, p(6), back);
+                self.icon(dc, icons::CLOSE, color, r);
+            }
             Part::CloseTab(_) => icon(icons::CLOSE, true, th.dim),
             Part::Mute(i) if self.on(Setting::ClickMute) => icon(self.tabs[i].sound.icon(), true, th.dim),
             Part::Mute(i) => self.icon(dc, self.tabs[i].sound.icon(), th.dim, r),
@@ -466,7 +488,7 @@ impl App {
             }
             Part::Reader => icon(icons::READER, true, th.dim),
             Part::Copy => icon(icons::COPY, true, th.dim),
-            Part::Dark => icon(icons::MOON, true, if self.is_dark(&tab.url) { th.accent_text } else { th.text }),
+            Part::Dark => icon(icons::MOON, true, if self.is_lit(&tab.url) { th.accent_text } else { th.text }),
             Part::Translate => icon(icons::TRANSLATE, true, if tab.live.as_ref().is_some_and(|l| l.wanted()) { th.accent_text } else { th.dim }),
             Part::Zoom => {
                 back();
@@ -546,7 +568,7 @@ impl App {
         true
     }
 
-    fn draw_tab(&self, dc: HDC, i: usize, r: RECT) {
+    pub(super) fn draw_tab(&self, dc: HDC, i: usize, r: RECT) {
         let (th, p, t) = (self.theme, |v| self.px(v), &self.tabs[i]);
         let over = |i: usize| self.over_tab(i);
         let (front, side) = (i == self.active, self.on(Setting::Side));
