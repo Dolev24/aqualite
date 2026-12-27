@@ -967,6 +967,10 @@ impl Page {
                 }
                 Ok(())
             })), &mut t)?;
+            wv.cast::<ICoreWebView2_10>()?.add_BasicAuthenticationRequested(&BasicAuthenticationRequestedEventHandler::create(Box::new(move |_, _| {
+                push(Ev::ShowNow(id)); // the engine asks, over the page
+                Ok(())
+            })), &mut t)?;
             wv.cast::<ICoreWebView2_18>()?.add_LaunchingExternalUriScheme(&LaunchingExternalUriSchemeEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let url = text(|p| args.Uri(p));

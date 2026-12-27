@@ -10,7 +10,6 @@ os.makedirs(out)
 from window import *
 from PIL import ImageChops
 
-g.CreateDIBSection.restype = u.GetWindowDC.restype = C.c_void_p
 bad = []
 
 
@@ -32,42 +31,6 @@ class Pages(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *_):
         pass
-
-
-class Film:
-    """Looks at a window again and again while something happens."""
-    def __init__(self, h, page=False):
-        r = W.RECT()
-        u.GetWindowRect(C.c_void_p(h), C.byref(r))
-        self.h, self.page, self.w, self.t = C.c_void_p(h), page, r.right - r.left, r.bottom - r.top
-        self.dc = C.c_void_p(g.CreateCompatibleDC(None))
-        head, bits = (C.c_int32 * 10)(40, self.w, -self.t, 1 | 32 << 16), C.c_void_p()
-        bmp = g.CreateDIBSection(self.dc, C.byref(head), 0, C.byref(bits), None, 0)
-        g.SelectObject(self.dc, C.c_void_p(bmp))
-        self.bits = bits
-
-    def frame(self):
-        if self.page:
-            u.PrintWindow(self.h, self.dc, 2)
-        else:
-            dc = C.c_void_p(u.GetWindowDC(self.h))
-            g.BitBlt(self.dc, 0, 0, self.w, self.t, dc, 0, 0, 0xCC0020)
-            u.ReleaseDC(self.h, dc)
-            g.GdiFlush()
-        return C.string_at(self.bits, self.w * self.t * 4)
-
-    def take(self, do, secs):
-        """Every different picture, in order."""
-        seen, n, end = [self.frame()], 0, time.time() + secs
-        t = threading.Timer(.05, do)
-        t.start()
-        while time.time() < end:
-            f = self.frame()
-            n += 1
-            if f != seen[-1]:
-                seen.append(f)
-        t.join()
-        return [Image.frombuffer('RGB', (self.w, self.t), f, 'raw', 'BGRX', 0, 1) for f in seen], n
 
 
 def flashes(name, film, do, secs=.5, most=20):
@@ -199,6 +162,7 @@ def cards():
 
 def lists():
     command('Settings')
+    section('Tabs')  # long enough for a scroll bar
     box = seen('ListBox')[0]
     find = [e for e in seen('Edit') if e != children(name='Edit')[0]][0]
     flashes('settings, choosing', Film(box), lambda n: key(0x26 if n % 2 else 0x28, box))
@@ -271,11 +235,8 @@ def window():
 def picker():
     """A colour follows the mouse, in the card and in the window behind it with its scroll bar."""
     command('Settings')
+    section('Appearance')
     box = seen('ListBox')[0]
-    for _ in range(4):  # down to the colours
-        u.PostMessageW(box, 0x20A, 0xff88 << 16, 300 << 16 | 400)
-        time.sleep(.1)
-    time.sleep(.6)
     b, r = C.create_unicode_buffer(500), W.RECT()
     for i in range(u.SendMessageW(box, 0x18B, 0, 0)):
         u.SendMessageW(box, 0x189, i, C.addressof(b))

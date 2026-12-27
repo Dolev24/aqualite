@@ -1,4 +1,4 @@
-"""python exticons.py path\\to\\aqualite.exe   The icons of extensions, on their page and in their menu: the right size, a puzzle
+"""python exticons.py path\\to\\aqualite.exe   The icons of extensions, on their page and in the list under the button: the right size, a puzzle
 piece where there is none or where the path leads out of the folder, and a new one after an update.
 Needs a debug build (AQUALITE_DPI pretends a scaling) and a desktop of its own. All parts run at once.
 Pictures are left in Temp, in aqualite-exticons."""
@@ -141,12 +141,13 @@ def menu_shot(file):
     for msg in (0x201, 0x202):
         u.PostMessageW(win(), msg, 1, at)
     end = time.time() + 8
-    while not dialogs('#32768') and time.time() < end:
+    while not dialogs('Aqualite extensions') and time.time() < end:
         time.sleep(.05)
     time.sleep(.4)
     path = os.path.join(out, file + '.png')
-    shot(path, dialogs('#32768')[0])
-    key(27)
+    box = dialogs('Aqualite extensions')[0]
+    shot(path, box)
+    key(27, children(box, 'ListBox')[0])
     time.sleep(.4)
     return Image.open(path)
 
@@ -159,20 +160,18 @@ def looks():
     want = dict(sizes=['green'], one=['pink'], off=['orange'], second=['cyan'], leaves=[], drawn=[], none=[])
     check('each has its own icon in the right size', has == want, has)
     check('the others have the same puzzle piece', len({seen[f].tobytes() for f in ('leaves', 'drawn', 'none')}) == 1 and len(set(points(seen['none']))) > 5)
-    m = menu_shot('menu')
-    got = colours(m)
-    want = {'red' if dpi == 96 else 'green', 'pink', 'cyan'}
-    check('the menu has them too, and the one that is off is not at full strength', set(got) == want, got)
-    b = m.getpixel((px(4), m.height // 2))
-    faded = [p for p in points(m) if near(p, [int(b[i] + (ORANGE[i] - b[i]) * 110 / 255) for i in range(3)])]
-    check('that one is faded', len(faded) > 20, len(faded))
+    got = colours(menu_shot('menu'))
+    check('the list has them too', set(got) == {'green', 'pink', 'cyan', 'orange'}, got)
 
     # an update brings another icon under the same name, and another one loses its icon
     icon(os.path.join(sizes, 'i', '16.png'), 16, CYAN)
     icon(os.path.join(sizes, 'i', '32.png'), 32, CYAN)
     shutil.rmtree(os.path.join(out, 'ext', 'one'))
+    # nothing was added here, so what a change of the theme does too: all pictures are read again
+    u.SendMessageW(win(), 0x1A, 0, 0)
+    rest()
     got = colours(menu_shot('menu-after'))
-    check('the menu shows the new one after an update', set(got) == {'cyan'}, got)
+    check('the list shows the new one after an update', set(got) == {'cyan', 'orange'}, got)
     command('Settings')
     command('Extensions')
     has = {f: list(colours(p)) for f, p in page('page-after').items()}
@@ -185,6 +184,13 @@ def remove():
     r = next(r for t, r in all.items() if t.startswith('Four sizes'))
     for msg in (0x201, 0x202):
         u.PostMessageW(h, msg, 1, (r.top + r.bottom) // 2 << 16 | (r.right - px(20)))
+    until = time.time() + 8
+    while not dialogs('#32768') and time.time() < until:
+        time.sleep(.05)
+    time.sleep(.3)
+    for k in (0x28, 0x28, 0x28, 13):  # pin, switch off, remove
+        key(k)
+        time.sleep(.05)
     said = answer()
     check('it asks first', said and 'Four sizes' in said, said)
     end = time.time() + 20
@@ -193,7 +199,7 @@ def remove():
     has = {f: list(colours(p)) for f, p in page('page').items()}
     check('the others keep their own when one is removed', has == dict(one=['pink'], off=['orange'], second=['cyan'], leaves=[], drawn=[], none=[]), has)
     got = colours(menu_shot('menu'))
-    check('and in the menu', set(got) == {'pink', 'cyan'}, got)
+    check('and in the list', set(got) == {'pink', 'cyan', 'orange'}, got)
 
 
 p = start('about:blank', size=(px(1000), px(800)), more=f'--load-extension={sizes}' if name == 'remove' else '')

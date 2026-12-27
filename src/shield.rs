@@ -579,17 +579,18 @@ fn key(wv: &ICoreWebView2) -> usize {
     wv.cast::<IUnknown>().map_or(0, |u| u.as_raw() as usize)
 }
 
-fn add_script(wv: &ICoreWebView2, js: String, done: impl FnOnce(String) + 'static) {
+/// False: the engine doesn't take it, and `done` never runs.
+fn add_script(wv: &ICoreWebView2, js: String, done: impl FnOnce(String) + 'static) -> bool {
     let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, id| Ok(done(id))));
-    let _ = unsafe { wv.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(js), &done) };
+    unsafe { wv.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(js), &done) }.is_ok()
 }
 
 fn remove_script(wv: &ICoreWebView2, id: String) {
     let _ = unsafe { wv.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id)) };
 }
 
-/// Go to an address. A tab that has shown nothing yet takes scripts only before it sets off, so the
-/// page's script goes first.
+/// Go to an address. A tab that has shown nothing yet takes scripts only before it sets off, so it waits until the
+/// engine has them: a page that its service worker has at hand, such as Gmail, can be there before a script that is still on its way.
 pub fn open(wv: &ICoreWebView2, url: &str) {
     // Navigate rejects malformed addresses; leave the current page up in that case
     let go = { let (wv, url) = (wv.clone(), HSTRING::from(url)); move || drop(unsafe { wv.Navigate(&url) }) };
@@ -598,15 +599,25 @@ pub fn open(wv: &ICoreWebView2, url: &str) {
     let site = site_of(url);
     let twin = site.strip_prefix("www.").map_or(format!("www.{site}"), Into::into);
     let js = if fresh { with(|s| s.hide_pair(url, &twin)) } else { None };
-    let Some(js) = js else { return go() };
+    if !fresh {
+        return go();
+    }
     let me = key(wv);
-    with(|s| s.early.insert(me, ([site, twin], None)));
-    // not waiting for the answer: the engine takes both in this order
-    add_script(wv, js, move |id| with(|s| match s.early.get_mut(&me) {
-        Some(e) => e.1 = Some(id),
-        None => if let Some(p) = s.pages.values_mut().find(|p| p.wv == me) { p.scripts.push(id) },
-    }));
-    go();
+    if js.is_some() {
+        with(|s| s.early.insert(me, ([site, twin], None)));
+    }
+    // the engine answers in order, so the scripts for dark mode and the settings are there too, also when this one does nothing
+    let then = go.clone();
+    let taken = add_script(wv, js.unwrap_or_else(|| ";".into()), move |id| {
+        with(|s| match s.early.get_mut(&me) {
+            Some(e) => e.1 = Some(id),
+            None => if let Some(p) = s.pages.values_mut().find(|p| p.wv == me) { p.scripts.push(id) },
+        });
+        then();
+    });
+    if !taken {
+        go();
+    }
 }
 
 /// A page (`frame` false) or a frame in it is about to load: have its script run before its own.

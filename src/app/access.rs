@@ -105,6 +105,7 @@ impl App {
             Part::Close => "Close window".into(),
             Part::Mute(i) => self.mute_text(i).into(),
             Part::CloseTab(i) => format!("Close {}", self.tabs[i].label()),
+            Part::Section(i) => SECTIONS[i].into(),
             p => self.tip_for(p).replace("\r\n", ", "),
         }
     }
@@ -218,14 +219,14 @@ impl IRawElementProviderSimple_Impl for Piece_Impl {
     fn GetPatternProvider(&self, which: UIA_PATTERN_ID) -> Result<IUnknown> {
         match which {
             UIA_InvokePatternId => Ok(self.to_interface::<IInvokeProvider>().into()),
-            UIA_SelectionItemPatternId if matches!(self.1, Part::Tab(_)) => Ok(self.to_interface::<ISelectionItemProvider>().into()),
+            UIA_SelectionItemPatternId if matches!(self.1, Part::Tab(_) | Part::Section(_)) => Ok(self.to_interface::<ISelectionItemProvider>().into()),
             _ => none(),
         }
     }
     fn GetPropertyValue(&self, which: UIA_PROPERTY_ID) -> Result<VARIANT> {
         self.ask(|a, part, _| match which {
             UIA_NamePropertyId => VARIANT::from(BSTR::from(a.told_name(part))),
-            UIA_ControlTypePropertyId => VARIANT::from(if matches!(part, Part::Tab(_)) { UIA_TabItemControlTypeId.0 } else { UIA_ButtonControlTypeId.0 }),
+            UIA_ControlTypePropertyId => VARIANT::from(if matches!(part, Part::Tab(_) | Part::Section(_)) { UIA_TabItemControlTypeId.0 } else { UIA_ButtonControlTypeId.0 }),
             UIA_IsKeyboardFocusablePropertyId => VARIANT::from(!matches!(part, Part::Min | Part::Max | Part::Close)),
             UIA_HasKeyboardFocusPropertyId => VARIANT::from(a.focus == Some(self.1) && unsafe { GetFocus() } == a.hwnd),
             UIA_IsEnabledPropertyId => VARIANT::from(match part {
@@ -304,7 +305,7 @@ impl ISelectionItemProvider_Impl for Piece_Impl {
         Err(HRESULT(UIA_E_INVALIDOPERATION as i32).into()) // one tab is always in front
     }
     fn IsSelected(&self) -> Result<BOOL> {
-        self.ask(|a, p, _| (p == Part::Tab(a.active)).into())
+        self.ask(|a, p, _| (p == Part::Tab(a.active) || a.open_section().map(Part::Section) == Some(p)).into())
     }
     fn SelectionContainer(&self) -> Result<IRawElementProviderSimple> {
         Ok(Whole(self.0).into())

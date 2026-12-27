@@ -394,14 +394,19 @@ impl App {
 
     /// Where our pages start: a column in the middle of the window.
     pub(super) fn side(&self) -> i32 {
-        let area = self.content();
+        let area = self.beside_menu();
         area.left + ((area.right - area.left - self.px(if self.at_home() { 840 } else { 760 })) / 2).max(self.px(24))
     }
 
     /// And where they end.
     pub(super) fn right_edge(&self) -> i32 {
-        let area = self.content();
+        let area = self.beside_menu();
         area.right - (self.side() - area.left)
+    }
+
+    fn beside_menu(&self) -> RECT {
+        let area = self.content();
+        RECT { left: area.left + self.menu_width(), ..area }
     }
 
     /// Room above the home page, more in a taller window. It never depends on what is on the page, or tiles would jump.
@@ -432,7 +437,7 @@ impl App {
         let (w, gap, cols) = (self.right_edge() - side, self.px(TILE.0), self.tiles_in_line() as i32);
         let (tile, half, full) = ((cols, self.px(TILE.1), gap), (if w < self.px(560) { 1 } else { 2 }, self.row_height(), 0), (1, self.row_height(), 0));
         let art = |a: Art| {
-            let (cols, h, under) = a.size(w * 96 / unsafe { GetDpiForWindow(self.hwnd) }.max(1) as i32);
+            let (cols, h, under) = a.size(w * 96 / self.dpi().max(1));
             (cols, self.tx(h), self.px(under))
         };
         self.rects = place_rows(&self.rows.iter().map(|r| if let Some(a) = r.art { art(a) } else if r.tile { tile } else if r.half { half } else if r.long { (1, self.row_height() + (self.title_lines(&r.title, w) - 1) * self.line(), 0) } else { full }).collect::<Vec<_>>(), w, gap);

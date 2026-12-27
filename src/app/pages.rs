@@ -1,7 +1,7 @@
 //! The browser's own pages: new tab, history, bookmarks, settings and so on. They are all one list box
 //! with rows, drawn by us, so they cost no page process.
 use super::{icons::Icon, *};
-use crate::{commands::{COMMANDS, Command}, settings::{Control, GROUPS, Info, LIMITS, TABLE}};
+use crate::{commands::{COMMANDS, Command}, settings::{Control, Extra, Group, EXTRAS, GROUPS, LIMITS}};
 use std::{collections::{HashMap, HashSet}, time::{SystemTime, UNIX_EPOCH}};
 use windows::Win32::{Foundation::{FILETIME, SYSTEMTIME}, System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime}};
 
@@ -20,8 +20,8 @@ pub(super) enum Act {
     Do(Action),
     /// The same, from the command search, which remembers it.
     Command(Action),
-    /// Show or hide the rest of a group of settings.
-    Fold(&'static str),
+    /// Show or hide the mouse cursors after the first ones.
+    MoreCursors,
     /// Look for this one on the Settings page.
     GoSetting(Setting),
     /// Show the bookmarks in this folder, or the first page again.
@@ -82,7 +82,7 @@ pub(super) struct Row {
     pub title: String,
     pub note: String,
     pub right: String,
-    /// `right` is drawn as a button.
+    /// `right` is drawn as a button. When it is empty this leads to another page, which an arrow shows.
     pub pill: bool,
     pub act: Act,
     pub on: Option<bool>,
@@ -133,6 +133,7 @@ impl Row {
             _ if self.head => "heading".into(),
             _ if self.art.is_some() && self.on.is_some() => if self.on == Some(true) { "chosen".into() } else { String::new() },
             (Some(on), ..) => format!("switch, {}", if on { "on" } else { "off" }),
+            (_, true, _) if self.right.is_empty() => "button".into(),
             (_, true, _) => format!("{}, button", self.right),
             _ if self.art == Some(Art::Tool) => "button".into(),
             _ => match self.bar {
@@ -562,12 +563,11 @@ impl App {
         if self.store.private {
             return vec![Row::new("Extensions are off in private windows", "Change them in a normal window", Act::None)];
         }
-        faces::forget_extensions();
         group(&mut out, "Installed", self.store.extensions.iter().map(|e| {
             let (offer, page, version) = ext::about(&e.dir);
             let wants = offer.map_or_else(|e| e, |o| o.wants.trim().replace("- ", "").replace('\n', ". "));
             let act = if e.on && page { Act::Extension(e.id.clone()) } else { Act::None };
-            Row { on: Some(e.on), gone: Some(Gone::Extension(e.id.clone())), badge: Some(Badge::Extension(e.id.clone())), ..Row::new(format!("{} {version}", e.name), wants, act) }
+            Row { on: Some(e.on), more: true, gone: Some(Gone::Extension(e.id.clone())), badge: Some(Badge::Extension(e.id.clone())), ..Row::new(format!("{} {version}", e.name), wants, act) }
         }).collect());
         out.push(Row::head("Get more"));
         out.push(Row { right: "Open".into(), pill: true, ..Row::new("Chrome Web Store", "On an extension's page, click Add to Aqualite", Act::Open("https://chromewebstore.google.com/category/extensions".into())) });
@@ -588,99 +588,92 @@ impl App {
         }
     }
 
-    /// The rows of a group that are no setting: whether they are tucked away, other words for them, and the row.
-    fn extra_rows(&self, name: &str) -> Vec<(bool, &'static str, Row)> {
-        let b = Row::button;
-        match name {
-            "Search and start" => {
-                let home = self.store.text("home");
-                vec![
-                    (false, "favourites chrome edge brave file html", b("Import bookmarks", "Adds new ones only, with their folders", "Choose", Action::ImportMenu)),
-                    (false, "windows http links", b("Default browser", "Opens the Windows settings page", "Open", Action::MakeDefault)),
-                    (true, "autostart boot login", b("Start with Windows", if system::starts_with_windows("Software") { "On" } else { "Off" }, "Change", Action::WithWindows)),
-                    (true, "homepage start", b("Home page", if home.is_empty() { "The new tab page" } else { short(home) }, "Change...", Action::SetHome)),
-                ]
+    /// None when there is no use for it now.
+    fn extra_row(&self, e: &Extra) -> Option<Row> {
+        let own = |key| Some(self.store.text(key)).filter(|t| !t.is_empty());
+        let mut row = Row::button(e.name, e.note, e.button, e.act);
+        let now: Option<String> = match e.act {
+            Action::NewEngine if !web::NEWER.get() => return None,
+            Action::WithWindows => Some(if system::starts_with_windows("Software") { "On" } else { "Off" }.into()),
+            Action::SetHome => own("home").map(|h| short(h).into()),
+            Action::SetDeepl => own("deepl").map(|_| "Selected words are sent to DeepL".into()),
+            Action::SetProxy => own("proxy").map(Into::into),
+            Action::SetLanguage => own("language").map(Into::into),
+            Action::SetFolder => own("downloads").map(Into::into),
+            Action::Backdrop => own("backdrop").map(|p| {
+                row.right = "Remove".into();
+                Path::new(p).file_name().unwrap_or_default().to_string_lossy().into()
+            }),
+            Action::Update => {
+                row.title = format!("Aqualite {}", self.update.as_ref().map_or(env!("CARGO_PKG_VERSION").into(), |v| format!("{v} is ready")));
+                Some(if self.update.is_some() { "Starts the next time you open Aqualite".into() } else { format!("Engine: WebView2 {}", web::engine_version()) })
             }
-            "Home page" => {
-                let own = self.store.text("backdrop");
-                let name = Path::new(own).file_name().map_or("None".into(), |n| n.to_string_lossy());
-                vec![(false, "wallpaper image photo", b("Background picture", &name, if own.is_empty() { "Choose..." } else { "Remove" }, Action::Backdrop))]
-            }
-            "Memory" => vec![(false, "ram task manager", b("Memory used by tabs", "See and unload them", "Show", Action::Memory))],
-            "Blocking" => vec![
-                (true, "filters easylist update", b("Refresh lists", "They also do this by themselves", "Refresh", Action::RefreshLists)),
-                (true, "custom filters address subscribe", b("More block lists", "By their address, as for uBlock Origin", "Edit...", Action::OwnLists)),
-                (true, "custom filters", b("My own rules", "A text file, written as for uBlock Origin", "Edit", Action::OwnRules)),
-            ],
-            "Privacy" => vec![
-                (false, "delete history cookies cache passwords", b("Clear browsing data", "History, cookies and stored files", "Clear...", Action::ClearData)),
-                (false, "passwords csv file logins chrome edge brave firefox", b("Import passwords", "From a CSV file that another browser made", "Choose...", Action::ImportPasswords)),
-                (false, "privacy guide security", b("Safety check", "What is on, what is off and what is worth a look", "Show", Action::Check)),
-                (false, "storage", b("Cookies", "Which websites keep something here", "Show", Action::CookiesPage)),
-                (true, "deepl translate key language", b("DeepL key", if self.store.text("deepl").is_empty() { "None: selected words are translated on this PC" } else { "Selected words are sent to DeepL" }, "Change...", Action::SetDeepl)),
-                (true, "server network vpn", b("Proxy", if self.store.text("proxy").is_empty() { "As in Windows" } else { self.store.text("proxy") }, "Change...", Action::SetProxy)),
-                (true, "accept language translate", b("Language for websites", if self.store.text("language").is_empty() { "As in Windows" } else { self.store.text("language") }, "Change...", Action::SetLanguage)),
-                (false, "camera microphone location notifications", b("Site permissions", "Camera, location, notifications and more", "Show", Action::Permissions)),
-            ],
-            "Downloads" => {
-                let own = self.store.text("downloads");
-                vec![(false, "folder location path", b("Save files to", if own.is_empty() { "Windows' Downloads folder" } else { own }, "Change...", Action::SetFolder))]
-            }
-            "Extensions and tools" => vec![(false, "add-ons plugins", b("Extensions", "Add, switch off or remove", "Show", Action::ManageExtensions))],
-            "About" => {
-                let (title, note) = match &self.update {
-                    Some(v) => (format!("Aqualite {v} is ready"), "Starts the next time you open Aqualite".into()),
-                    None => (format!("Aqualite {}", env!("CARGO_PKG_VERSION")), format!("Engine: WebView2 {}", web::engine_version())),
-                };
-                let newer = web::NEWER.get().then(|| (false, "engine update restart", b("A newer page engine is ready", "With security fixes. All pages load again", "Restart pages", Action::NewEngine)));
-                newer.into_iter().chain([
-                    (false, "version update engine webview2", b(title.as_str(), &note, "Check now", Action::Update)),
-                    (true, "export save copy", b("Back up", "Bookmarks, notes and settings in one folder", "Save...", Action::Backup)),
-                    (true, "import load", b("Restore a backup", "Adds to what you have", "Choose...", Action::Restore)),
-                    (true, "defaults", b("Reset settings", "Keeps bookmarks, history and passwords", "Reset", Action::Reset)),
-                    (true, "bug problem report support", b("Copy details", "Versions and changed settings, for a problem report", "Copy", Action::CopyDetails)),
-                    (true, "open source legal", b("Licences", "Of the parts Aqualite is made of", "Open", Action::Licences)),
-                ]).collect()
-            }
-            _ => vec![],
-        }
+            _ => None,
+        };
+        row.note = now.unwrap_or(row.note);
+        Some(row)
     }
 
+    /// The open section, or everything that is found.
     fn setting_rows(&self, w: &[String]) -> Vec<Row> {
+        if w.is_empty() {
+            return self.section_rows(self.front().map_or(0, |t| t.section), w);
+        }
+        SECTIONS.iter().enumerate().flat_map(|(i, name)| found_in(name, self.section_rows(i, w))).collect()
+    }
+
+    fn section_rows(&self, section: usize, w: &[String]) -> Vec<Row> {
         let mut out = vec![];
-        for (name, more) in GROUPS {
-            if name == Setting::Theme.info().group {
-                out.extend(self.look_rows(w));
-                continue;
-            }
-            let find = |i: &&Info| i.group == name && matches(w, &format!("{} {name}", i.name), &format!("{} {}", i.note, i.also));
-            let extra: Vec<_> = self.extra_rows(name).into_iter().filter(|(_, also, r)| matches(w, &format!("{} {name}", r.title), &format!("{} {also}", r.note))).collect();
-            let part = |hidden: bool| -> Vec<Row> {
-                TABLE.iter().filter(find).filter(|i| i.more == hidden).map(|i| self.setting_row(i.set)).chain(extra.iter().filter(|e| e.0 == hidden).map(|e| e.2.clone())).collect()
-            };
-            let mut rows = part(false);
-            let open = self.unfolded.contains(&name);
-            if !w.is_empty() {
-                rows.extend(part(true));
-            } else if !more.is_empty() {
-                rows.push(Row { right: if open { "open".into() } else { String::new() }, ..Row::new(if open { "Show less".into() } else { format!("More: {more}") }, "", Act::Fold(name)) });
-                if open {
-                    rows.extend(part(true));
+        for (g, _, heading) in GROUPS.into_iter().filter(|g| g.1 == section) {
+            match g {
+                Group::Theme => {
+                    out.extend(self.look_rows(w));
+                    continue;
                 }
+                Group::Cursor => {
+                    out.extend(self.cursor_rows(w));
+                    continue;
+                }
+                _ => {}
             }
-            group(&mut out, name, rows);
-            let list = |names: Vec<String>, note: &str, gone: fn(String) -> Gone| names.into_iter().filter(|n| matches(w, n, name)).map(|h| Row { gone: Some(gone(h.clone())), ..Row::new(h, note, Act::None) }).collect::<Vec<_>>();
-            if name == "Search and start" {
-                let own = self.store.engines.iter().filter(|e| matches(w, &e.title, name)).map(|e| Row { gone: Some(Gone::Engine(e.place.clone())), ..Row::new(&e.title, format!("Type :{} and what you look for", e.place), Act::Type(format!(":{} ", e.place))) });
-                group(&mut out, "Searches you added", own.collect());
-            } else if name == "Memory" {
-                group(&mut out, "Sites that stay loaded", list(sites::with(|s| s.all(sites::AWAKE)), "Remove to let it rest again", Gone::Awake));
-            } else if name == "Blocking" {
-                group(&mut out, "Ads are allowed on", list(shield::with(|s| s.allowed()), "Remove to block ads here again", Gone::AdsAllowed));
-                group(&mut out, "Parts you hid", list(shield::with(|s| s.hidden_sites()), "Remove to show them again", Gone::Hidden));
+            let place = g.place();
+            let extra = |first: bool| EXTRAS.iter().filter(move |e| e.group == g && e.first == first).filter_map(|e| Some((e, self.extra_row(e)?)))
+                .filter(|(e, r)| matches(w, &format!("{} {place}", r.title), &format!("{} {}", r.note, e.also))).map(|(_, r)| r);
+            let settings = TABLE.iter().filter(|i| i.group == g && matches(w, &format!("{} {place}", i.name), &format!("{} {}", i.note, i.also))).map(|i| self.setting_row(i.set));
+            group(&mut out, heading, extra(true).chain(settings).chain(extra(false)).collect());
+            let list = |names: Vec<String>, note: &str, gone: fn(String) -> Gone| names.into_iter().filter(|n| matches(w, n, &place)).map(|h| Row { gone: Some(gone(h.clone())), ..Row::new(h, note, Act::None) }).collect::<Vec<_>>();
+            match g {
+                Group::Engine => {
+                    let own = self.store.engines.iter().filter(|e| matches(w, &e.title, &place)).map(|e| Row { gone: Some(Gone::Engine(e.place.clone())), ..Row::new(&e.title, format!("Type :{} and what you look for", e.place), Act::Type(format!(":{} ", e.place))) });
+                    group(&mut out, "Searches you added", own.collect());
+                }
+                Group::Power => group(&mut out, "Sites that stay loaded", list(sites::with(|s| s.all(sites::AWAKE)), "Remove to let it rest again", Gone::Awake)),
+                Group::Lists => {
+                    group(&mut out, "Ads are allowed on", list(shield::with(|s| s.allowed()), "Remove to block ads here again", Gone::AdsAllowed));
+                    group(&mut out, "Parts you hid", list(shield::with(|s| s.hidden_sites()), "Remove to show them again", Gone::Hidden));
+                }
+                _ => {}
             }
         }
         out
+    }
+
+    /// On the Settings page, which section is open. None while something is looked for.
+    pub(super) fn open_section(&self) -> Option<usize> {
+        self.front().filter(|t| t.kind == Kind::Settings && unsafe { GetWindowTextLengthW(self.find) } == 0).map(|t| t.section)
+    }
+
+    pub(super) fn go_section(&mut self, i: usize) {
+        let searching = self.open_section().is_none();
+        self.tabs[self.active].section = i;
+        if searching {
+            let _ = unsafe { SetWindowTextW(self.find, w!("")) }; // which fills the list
+        } else {
+            self.fill_list();
+        }
+        if self.focus.is_some() {
+            self.tell_focus(); // that this one is open now
+        }
     }
 
     fn permission_rows(&self) -> Vec<Row> {
@@ -869,11 +862,8 @@ impl App {
                 self.between(Between::Open(New::Saved(rows)));
                 self.refill();
             }
-            Act::Fold(name) => {
-                match self.unfolded.iter().position(|u| *u == name) {
-                    Some(i) => drop(self.unfolded.remove(i)),
-                    None => self.unfolded.push(name),
-                }
+            Act::MoreCursors => {
+                self.more_cursors = !self.more_cursors;
                 self.refill();
             }
             Act::GoSetting(s) => {
@@ -914,7 +904,7 @@ impl App {
         match (&r.gone, r.on) {
             (Some(Gone::Extension(id)), Some(on)) => self.panel_job(Job::Enable(id.clone(), !on)),
             // Space presses switches and buttons, but doesn't open pages
-            (_, on) if on.is_some() || r.pill || r.art == Some(Art::Tool) || matches!(r.act, Act::Fold(_)) => self.open_row(i, How::Here),
+            (_, on) if on.is_some() || r.pill || matches!(r.art, Some(Art::Tool | Art::MoreCursors)) => self.open_row(i, How::Here),
             _ => {}
         }
     }
@@ -957,10 +947,7 @@ impl App {
                 let old = self.notes.clone();
                 self.change_notes(|list| list.retain(|x| *x != n), Some(old));
             }
-            Some(Gone::Extension(id)) => {
-                let Some(e) = self.store.extensions.iter().find(|e| e.id == id) else { return };
-                ask(Ask::Confirm { main: format!("Remove {}?", e.name), more: "Its settings are deleted too.".into(), yes: "Remove", no: "Cancel", then: Ev::RemoveExtension(id), other: None });
-            }
+            Some(Gone::Extension(id)) => self.ask_remove_extension(id),
         }
     }
 
@@ -1288,6 +1275,7 @@ impl App {
             Kind::Home if self.store.private => "Private window".into(),
             Kind::Marks => self.folder.clone().unwrap_or_else(|| "Bookmarks".into()),
             Kind::Web => "This page isn't open".into(),
+            Kind::Settings => self.open_section().map_or("Search results", |i| SECTIONS[i]).into(),
             k => k.name().into(),
         };
         let title = store::leaf(&title).to_string();
@@ -1391,6 +1379,17 @@ fn command_row(c: &Command) -> Row {
     Row { badge: Some(Badge::Icon(icons::MENU)), right: c.key().into(), ..Row::new(c.name, c.group, Act::Command(c.act)) }
 }
 
+/// What is found in a section gets the name of that section. Headings inside it stay only around pictures,
+/// which don't say themselves what they choose.
+fn found_in(section: &str, rows: Vec<Row>) -> Vec<Row> {
+    let art = |i: Option<usize>| i.and_then(|i| rows.get(i)).is_some_and(|r| r.art.is_some());
+    rows.iter().enumerate().filter_map(|(i, r)| match r.head {
+        true if i == 0 => Some(Row::head(if art(Some(1)) { format!("{section}: {}", r.title) } else { section.into() })),
+        true if !art(i.checked_sub(1)) && !art(Some(i + 1)) => None,
+        _ => Some(r.clone()),
+    }).collect()
+}
+
 fn fill_box(list: HWND, rows: &[Row]) {
     unsafe {
         SendMessageW(list, WM_SETREDRAW, Some(WPARAM(0)), None);
@@ -1456,6 +1455,16 @@ mod tests {
         assert!(matches(&words(""), "", ""));
         assert!(begins(&words("clo dup"), "Close duplicate tabs", "") && begins(&words("ram"), "Memory", "task ram"));
         assert!(!begins(&words("ose"), "Close tab", ""));
+    }
+
+    #[test]
+    fn found_settings_are_under_their_section() {
+        let plain = |t: &str| Row::new(t, "", Act::None);
+        let art = |t: &str| Row { art: Some(Art::Save), ..plain(t) };
+        let titles = |rows| found_in("Tabs", rows).into_iter().map(|r| if r.head { format!("[{}]", r.title) } else { r.title }).collect::<Vec<_>>();
+        assert_eq!(titles(vec![Row::head("New"), plain("a"), Row::head("Side"), plain("b")]), ["[Tabs]", "a", "b"]);
+        assert_eq!(titles(vec![Row::head("Theme"), art("a"), Row::head("Bar"), plain("b"), Row::head("Links"), plain("c")]), ["[Tabs: Theme]", "a", "[Bar]", "b", "c"]);
+        assert!(titles(vec![]).is_empty());
     }
 
     #[test]

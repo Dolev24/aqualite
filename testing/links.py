@@ -11,7 +11,7 @@ import window as w
 from PIL import Image
 
 BUSY = 3  # seconds
-LATE = 2
+LATE = 7  # longer than the page before stays in view
 asked = []
 
 
@@ -100,9 +100,9 @@ def colour():
         assert until(lambda: w.js(here + '/links', 'document.readyState') == '"complete"'), 'the first page never came'
         w.js(here + '/links', f"l.href='{there}/late';l.click()")
         assert until(lambda: '/styles' in asked), 'no new page'
-        time.sleep(LATE / 2)
+        time.sleep(LATE - 1)
         seen = [corner()]
-        time.sleep(LATE)
+        time.sleep(2)
         seen.append(corner())
     except BaseException:
         p.kill()

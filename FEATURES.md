@@ -158,7 +158,7 @@ Bigger things on purpose not in here: AI helpers, news and weather, wallets and 
 - **Performance**: Memory saver with levels
 - **Accessibility**: Less movement
 - **Extensions**: Install from the store; Load from a folder; Switch off, on, remove
-- **Settings**: Settings page in groups
+- **Settings**: Settings page in groups; Menu of sections beside them
 - **Help, updates and first run**: Import at the start
 - **System integration**: Take an address on the command line
 
@@ -282,7 +282,8 @@ Bigger things on purpose not in here: AI helpers, news and weather, wallets and 
   - Language of the browser; Right to left: English only for now; the choice of language for websites is built
   - Languages for spelling; Hand-written text: WebView2 has no call for it
 - **Extensions**
-  - Icons on the toolbar, pin, order; Access per site; Shortcuts for extensions: WebView2 has no call for it
+  - Numbers on the icons; Access per site; Shortcuts for extensions: WebView2 has no call for it
+  - Dragging the pinned icons into another order: a new pin goes to the end
 - **Developer**
   - Tools docked to the window: WebView2 has no call for it
   - Remote debugging: rarely useful, or a switch for testing
@@ -362,7 +363,6 @@ Bigger things on purpose not in here: AI helpers, news and weather, wallets and 
   - Summarise the page there: Read aloud and Reader view are there; a summary needs an AI service
 - **Settings**
   - Quick panel with the main switches: one more setting for few people
-  - Extension icons in the toolbar: WebView2 has no call for it
   - Language of the browser: English only for now; the choice of language for websites is built
   - Try new things early: rarely useful, or a switch for testing
 - **Help**

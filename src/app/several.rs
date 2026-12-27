@@ -644,9 +644,11 @@ impl App {
         self.hide_drops();
         self.close_sound();
         self.close_dark(false);
+        self.close_exts(false);
         self.handle(Ev::ClosePanel);
         (self.drag, self.hover, self.focus) = (None, None, None);
         self.picked.clear();
+        self.end_stay();
         let front = self.front().map_or(0, |t| t.id);
         let stays = |t: &&Tab| !ids.contains(&t.id);
         let next = self.tabs[self.active..].iter().find(stays).or(self.tabs[..self.active].iter().rev().find(stays)).map(|t| t.id);

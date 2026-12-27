@@ -392,10 +392,9 @@ def extensions():
     c = shows('beside-popup', lambda c: dark(c[0]), (600, 300))
     check('the page is dark', dark(c[0]), c)
     click(-55, 58)
-    menu_open = wait(lambda: dialogs('#32768'))
+    menu_open = wait(lambda: dialogs('Aqualite extensions'))
     time.sleep(.3)
-    key(0x28)
-    key(13)
+    key(13, children(dialogs('Aqualite extensions')[0], 'ListBox')[0])
     pages = lambda: [t for t in json.load(urllib.request.urlopen(f'http://127.0.0.1:{PORT}/json')) if t['url'].startswith('chrome-extension://') and t['type'] == 'page']
     took = wait(pages, 15)
     check('the pop-up of an extension opens', menu_open and took, f'menu after {menu_open}, pop-up after {took} seconds')

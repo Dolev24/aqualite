@@ -2,7 +2,7 @@
 off screen, no sound. Needs Python 3 with Pillow, and Node 22 for `js`. See smoke.py for an example.
 
 Set AQUALITE_DATA to an empty test folder and AQUALITE_EXE to the program before importing this."""
-import ctypes as C, ctypes.wintypes as W, json, os, socket, subprocess, sys, time
+import ctypes as C, ctypes.wintypes as W, json, os, socket, subprocess, sys, threading, time
 from PIL import Image
 
 sys.stdout.reconfigure(encoding='utf8')
@@ -26,7 +26,7 @@ os.makedirs(D, exist_ok=True)
 
 u, g = C.windll.user32, C.windll.gdi32
 u.SetProcessDpiAwarenessContext(C.c_void_p(-4))
-for f in (u.FindWindowW, u.FindWindowExW, u.GetDC, g.CreateCompatibleDC, g.CreateCompatibleBitmap, g.SelectObject):
+for f in (u.FindWindowW, u.FindWindowExW, u.GetDC, u.GetWindowDC, g.CreateDIBSection, g.CreateCompatibleDC, g.CreateCompatibleBitmap, g.SelectObject):
     f.restype = C.c_void_p
 u.FindWindowExW.argtypes = [C.c_void_p, C.c_void_p, W.LPCWSTR, W.LPCWSTR]
 u.PostMessageW.argtypes = u.SendMessageW.argtypes = [C.c_void_p, W.UINT, C.c_size_t, C.c_ssize_t]
@@ -135,6 +135,51 @@ def shot(path, h=None):
     Image.frombuffer('RGB', (w, t), buf, 'raw', 'BGRX', 0, 1).save(path)
 
 
+class Film:
+    """Looks at a window again and again while something happens."""
+    def __init__(self, h, page=False):
+        r = W.RECT()
+        u.GetWindowRect(C.c_void_p(h), C.byref(r))
+        self.h, self.page, self.w, self.t = C.c_void_p(h), page, r.right - r.left, r.bottom - r.top
+        self.dc = C.c_void_p(g.CreateCompatibleDC(None))
+        head, bits = (C.c_int32 * 10)(40, self.w, -self.t, 1 | 32 << 16), C.c_void_p()
+        self.bmp = g.CreateDIBSection(self.dc, C.byref(head), 0, C.byref(bits), None, 0)
+        g.SelectObject(self.dc, C.c_void_p(self.bmp))
+        self.bits = bits
+
+    def end(self):
+        g.DeleteDC(self.dc)
+        g.DeleteObject(C.c_void_p(self.bmp))
+
+    def at(self, x, y):
+        """The colour of one spot now."""
+        u.PrintWindow(self.h, self.dc, 2)
+        return '#' + C.string_at(self.bits.value + (y * self.w + x) * 4, 3)[::-1].hex()
+
+    def frame(self):
+        if self.page:
+            u.PrintWindow(self.h, self.dc, 2)
+        else:
+            dc = C.c_void_p(u.GetWindowDC(self.h))
+            g.BitBlt(self.dc, 0, 0, self.w, self.t, dc, 0, 0, 0xCC0020)
+            u.ReleaseDC(self.h, dc)
+            g.GdiFlush()
+        return C.string_at(self.bits, self.w * self.t * 4)
+
+    def take(self, do, secs):
+        """Every different picture, in order."""
+        seen, n, end = [self.frame()], 0, time.time() + secs
+        t = threading.Timer(.05, do)
+        t.start()
+        while time.time() < end:
+            f = self.frame()
+            n += 1
+            if f != seen[-1]:
+                seen.append(f)
+        t.join()
+        return [Image.frombuffer('RGB', (self.w, self.t), f, 'raw', 'BGRX', 0, 1) for f in seen], n
+
+
 def click(x, y, msg=0x201):
     """In pixels at 100% scaling; a negative x counts from the right edge. 0x208 is a middle click."""
     r = W.RECT()
@@ -155,6 +200,22 @@ def go(address):
     b = C.create_unicode_buffer(address)
     u.SendMessageW(e, 0xC, 0, C.addressof(b))
     key(13, e)
+
+
+SECTIONS = ['Get started', 'Appearance', 'New tab page', 'Tabs', 'Blocking', 'Privacy and security', 'Search engine', 'Autofill and passwords', 'Extensions',
+            'Downloads', 'Memory', 'System', 'About Aqualite']
+
+
+def section(name, left=0):
+    """Click a section in the menu of the Settings page, in a window that is wide enough for its names. `left`: what is beside the page, such as side tabs."""
+    l = next(c for c in children(name='ListBox') if text(c) not in ('Suggestions', 'Sound'))
+    r, s = W.RECT(), u.GetDpiForWindow(C.c_void_p(win())) / 96
+    u.GetWindowRect(C.c_void_p(l), C.byref(r))
+    u.MapWindowPoints(None, C.c_void_p(win()), C.byref(r), 2)
+    top = r.top - 124 * s
+    row = min(int(38 * s), int(r.bottom - top - 84 * s) // len(SECTIONS))
+    click(left + 60, (top + 76 * s + row * (SECTIONS.index(name) + .5)) / s)
+    rest()
 
 
 def menu(downs):

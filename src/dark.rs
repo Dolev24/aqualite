@@ -36,6 +36,8 @@ pub struct Dark {
     pub own: Cell<bool>,
     /// It has something to draw. A page that never had anything stands on the colour of the theme instead of white.
     drawn: Cell<bool>,
+    /// It has got a page of its own. Before that the engine shows white, whatever colour it was given.
+    there: Cell<bool>,
     script: Script,
     cover_script: Script,
 }
@@ -797,21 +799,51 @@ impl Page {
     }
 
     /// A new document is there. It has what the one before had, which can be another website.
-    pub fn new_document(&self) {
+    /// Says whether it is the first one.
+    pub fn new_document(&self) -> bool {
         if !self.dark.is_probe() {
             self.dark.own.set(false);
         }
         self.dark.cover.replace(self.dark.kept.borrow().clone());
         self.cover(None);
-        if !self.dark.drawn.get() {
-            // answers when it has drawn something, so not while it waits for its styles
-            let (id, args) = (self.id, json!({ "expression": "new Promise(r=>new PerformanceObserver(()=>r()).observe({type:'paint',buffered:true}))", "awaitPromise": true }));
-            call(&self.wv, w!("Runtime.evaluate"), args, move |_| push(Ev::Drawn(id)));
+        self.watch();
+        !self.is_blank() && self.arrive()
+    }
+
+    /// Report `Ev::Drawn` when it has drawn words or a picture: some websites, such as Kick, have only a colour first.
+    pub fn watch(&self) {
+        if self.dark.drawn.get() {
+            return;
         }
+        // what an opener writes counts at once: a frame, such as a file to print, is not a word or a picture
+        const JS: &str = "new Promise(r=>{new PerformanceObserver(l=>l.getEntriesByName('first-contentful-paint')[0]&&r()).observe({type:'paint',buffered:true});\
+            const some=()=>document.body?.firstChild&&r();if(location=='about:blank'){some();new MutationObserver(some).observe(document,{childList:true,subtree:true})}})";
+        let (id, args) = (self.id, json!({ "expression": JS, "awaitPromise": true }));
+        call(&self.wv, w!("Runtime.evaluate"), args, move |v| if v["result"].is_object() { push(Ev::Drawn(id)) }); // else it has gone on to another page
+    }
+
+    /// Nothing but what its opener writes into it.
+    pub fn is_blank(&self) -> bool {
+        matches!(&*self.address(), "" | "about:blank")
+    }
+
+    pub fn is_drawn(&self) -> bool {
+        self.dark.drawn.get()
+    }
+
+    /// It can be shown.
+    pub fn is_there(&self) -> bool {
+        self.dark.there.get()
+    }
+
+    /// Says whether it wasn't there before.
+    pub fn arrive(&self) -> bool {
+        !self.dark.there.replace(true)
     }
 
     /// From now on a page without a colour of its own is white, as it expects.
     pub fn drawn(&self) {
+        self.arrive();
         if !self.dark.drawn.replace(true) {
             self.backdrop();
         }

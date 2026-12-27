@@ -74,6 +74,9 @@ pub struct Store {
     pub bookmarks: Vec<Entry>,
     pub history: Vec<Entry>,
     pub extensions: Vec<Installed>,
+    /// The ids of those with an icon in the toolbar, from left to right. One that is switched off keeps its place. In a file
+    /// of their own, which older versions leave alone.
+    pub pins: Vec<String>,
     /// What the user wrote about a bookmark: notes and tags, by address.
     pub tags: BTreeMap<String, String>,
     /// Containers: `url` is the number, `title` the name.
@@ -220,8 +223,9 @@ impl Store {
         let jars = if private { vec![] } else { read("containers.txt") };
         let followed = if private { vec![] } else { read("follow.txt") };
         let (extensions, engines) = (read_extensions(read("extensions.txt")), read("engines.txt"));
-        let mut s = Self { settings: Settings::default(), texts: Texts::new(), private, dir, bookmarks, history, extensions, engines, tags: BTreeMap::new(), followed, jars };
+        let mut s = Self { settings: Settings::default(), texts: Texts::new(), private, dir, bookmarks, history, extensions, pins: vec![], engines, tags: BTreeMap::new(), followed, jars };
         s.reload("tags.txt");
+        s.reload("pinned.txt");
         s.read_settings();
         s
     }
@@ -373,7 +377,7 @@ impl Store {
         if name == "settings.txt" {
             return self.read_settings();
         }
-        if !["bookmarks.txt", "history.txt", "tags.txt", "engines.txt", "containers.txt", "follow.txt", "extensions.txt"].contains(&name) {
+        if !["bookmarks.txt", "history.txt", "tags.txt", "engines.txt", "containers.txt", "follow.txt", "extensions.txt", "pinned.txt"].contains(&name) {
             return;
         }
         let Some(rows) = self.look(name) else { return };
@@ -384,7 +388,23 @@ impl Store {
             "engines.txt" => self.engines = rows,
             "containers.txt" => self.jars = rows,
             "follow.txt" => self.followed = rows,
+            "pinned.txt" => self.pins = rows.into_iter().map(|e| e.url).collect(),
             _ => self.extensions = read_extensions(rows),
+        }
+    }
+
+    /// Its icon in the toolbar, as the last one, or no longer there.
+    pub fn pin(&mut self, id: &str, on: bool) {
+        let new = self.change("pinned.txt", |list| {
+            let there = list.iter().any(|e| e.url == id);
+            if on && !there {
+                list.push(Entry::new(id, ""));
+            } else if !on {
+                list.retain(|e| e.url != id);
+            }
+        });
+        if let Some((_, new)) = new {
+            self.pins = new.into_iter().map(|e| e.url).collect();
         }
     }
 
@@ -997,6 +1017,12 @@ mod tests {
         s.set_extensions(vec![ext.clone()]);
         let t = Store::load(dir.clone(), false);
         assert_eq!(t.extensions, [ext]);
+        assert!(t.pins.is_empty());
+        for (id, on) in [("abc", true), ("def", true), ("abc", true), ("ghi", true), ("def", false), ("no", false)] {
+            s.pin(id, on);
+        }
+        assert_eq!(s.pins, ["abc", "ghi"]);
+        assert_eq!(Store::load(dir.clone(), false).pins, ["abc", "ghi"]);
         assert_eq!([Setting::Engine, Setting::Bar, Setting::Freeze, Setting::Close].map(|x| t.settings.get(x)), [2, 0, 1800, 900]);
         assert_eq!(t.engine().0, "Brave Search");
         assert_eq!(t.history, [Entry { url: "https://www.github.com/rust-lang/rust".into(), title: "Rust repo x".into(), time: 7, place: String::new() }]);

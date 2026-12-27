@@ -46,7 +46,7 @@ impl App {
             id, kind, view: View::None, url, title: String::new(), name: String::new(), icon: HICON::default(), loading: false, can_back: false, can_forward: false,
             last_used: Instant::now(), suspended: false, unsaved: false, typed: Typed::Nothing, closing: false, opener: 0, trail: vec![], scroll: 0,
             visited: String::new(), waiting: false, player: false, volume: 0.5, sound: Volume::default(), site_muted: false, jar: 0, pinned: false, group,
-            zoom: 1., speed: 1., insecure: None, picking: false, offers: (false, false), live: None, original: None, ahead: None,
+            zoom: 1., speed: 1., insecure: None, picking: false, offers: (false, false), live: None, original: None, ahead: None, section: 0,
         });
         self.open_slide(places, id);
         id
@@ -116,6 +116,7 @@ impl App {
         self.hide_drops();
         self.close_sound();
         self.close_dark(false);
+        self.close_exts(false);
         self.handle(Ev::ClosePanel);
         self.focus = None;
         if let Some(old) = self.tabs.get_mut(self.active) {
@@ -577,8 +578,8 @@ impl App {
                     self.apply_sound(id);
                 }
                 match how {
-                    How::Back | How::End if self.on(Setting::Jump) => self.select_id(id),
-                    How::Tab => self.select_id(id),
+                    How::Back | How::End if self.on(Setting::Jump) => self.select_new(id),
+                    How::Tab => self.select_new(id),
                     How::Side => self.pair_up(from, id),
                     _ => {
                         if self.tab(id).is_some_and(|t| matches!(t.view, View::None)) {
@@ -656,7 +657,7 @@ impl App {
         if how != How::Tab && !self.on(Setting::Jump) {
             self.repaint();
         } else {
-            self.select_id(id);
+            self.select_new(id);
         }
     }
 
@@ -667,7 +668,9 @@ impl App {
             let id = self.add_tab(self.new_place(), kind, String::new());
             self.place(id).unwrap_or(0)
         });
-        self.tabs[i].kind = kind;
+        if std::mem::replace(&mut self.tabs[i].kind, kind) != kind {
+            self.tabs[i].section = 0;
+        }
         let _ = unsafe { SetWindowTextW(self.find, w!("")) };
         self.select(i);
         let _ = unsafe { SetFocus(Some(if kind.hint().is_some() { self.find } else { self.list })) };
@@ -699,7 +702,7 @@ impl App {
         if kind == Kind::Web || self.tabs.is_empty() || empty {
             let at = if self.on(Setting::OutNext) && !first { self.active + 1 } else { self.tabs.len() };
             let id = self.add_tab(at, kind, url.unwrap_or_default());
-            self.select_id(id);
+            self.select_new(id);
         }
         self.come_forward();
     }
@@ -870,6 +873,7 @@ impl App {
             View::Starting(Some(popup)) if self.is_live(popup.opener) => {
                 page.prepare_dark(&popup.url);
                 popup.finish(Some(page));
+                page.watch();
             }
             // its opener is gone. Only a website may be opened for another page
             View::Starting(Some(popup)) if popup.url.starts_with("https://") || popup.url.starts_with("http://") => page.open(&popup.url),
@@ -936,15 +940,19 @@ impl App {
                 f(page);
                 self.running = true;
             }
-            Job::Show(url) => {
+            Job::Show(id, url) => {
                 page.open_popup(&url, self.front().map_or("", |t| &t.url));
                 let (all, p) = (self.client(), |v| self.px(v));
-                let (right, top) = (all.right - p(8), self.strip_h() + self.bar_h() + p(2));
-                let (w, h) = ((right - p(8)).min(p(400)), (all.bottom - p(8) - top).clamp(0, p(600)));
+                let top = self.strip_h() + self.bar_h() + p(2);
+                let (w, h) = ((all.right - p(16)).min(p(400)), (all.bottom - p(8) - top).clamp(0, p(600)));
+                // under its icon, or the button of the list it was chosen in
+                let icon = self.store.pins.iter().position(|x| *x == id).and_then(|i| self.rect_of(Part::Pinned(i)));
+                let right = icon.or(self.rect_of(Part::Extensions)).map_or(all.right, |r| r.right).min(all.right - p(8)).max(w + p(8));
                 let _ = unsafe { SetWindowPos(self.panel_box, Some(HWND_TOP), right - w, top, w, h, SWP_SHOWWINDOW) };
                 page.show(Some(RECT { left: 0, top: 0, right: w, bottom: h }));
                 page.focus();
-                self.panel_shown = true;
+                (self.panel_shown, self.panel_of) = (true, Some(id));
+                self.repaint();
             }
         }
     }
@@ -955,6 +963,9 @@ impl App {
             p.close();
         }
         (self.panel_shown, self.running) = (false, false);
+        if self.panel_of.take().is_some() {
+            self.repaint();
+        }
         let _ = unsafe { ShowWindow(self.panel_box, SW_HIDE) };
         self.start_panel();
     }

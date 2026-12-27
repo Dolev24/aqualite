@@ -202,16 +202,102 @@ pub fn version(dir: &Path) -> Option<String> {
 }
 
 /// The page to show when the user opens the extension: its pop-up, or else its settings.
-pub fn page(dir: &Path) -> Option<String> {
-    page_of(&json(dir.join("manifest.json"))?)
-}
-
 fn page_of(m: &Value) -> Option<String> {
     [&m["action"]["default_popup"], &m["options_ui"]["page"], &m["options_page"]]
         .into_iter()
         .filter_map(Value::as_str)
         .find(|p| !p.is_empty())
         .map(|p| p.trim_start_matches('/').to_string())
+}
+
+/// The page to show under its icon in the toolbar.
+pub fn popup(dir: &Path) -> Option<String> {
+    json(dir.join("manifest.json"))?["action"]["default_popup"].as_str().filter(|p| !p.is_empty()).map(|p| p.trim_start_matches('/').to_string())
+}
+
+/// What the list under the extensions button tells about one, for the page that is open.
+#[derive(Default)]
+pub struct Facts {
+    /// The address of its settings inside the extension.
+    pub options: Option<String>,
+    /// It can see or change that page.
+    pub used: bool,
+}
+
+pub fn facts(dir: &Path, url: &str) -> Facts {
+    let m = json(dir.join("manifest.json")).unwrap_or_default();
+    let page = |v: &Value| v.as_str().filter(|p| !p.is_empty()).map(|p| p.trim_start_matches('/').to_string());
+    Facts { options: page(&m["options_ui"]["page"]).or(page(&m["options_page"])), used: uses(&m, url) }
+}
+
+/// Whether extensions run on a page at all: not on our own pages, on files, or in the stores.
+pub fn runs_on(url: &str) -> bool {
+    let store = match host(url) {
+        "chromewebstore.google.com" => true,
+        "chrome.google.com" => url.contains("/webstore"),
+        "microsoftedge.microsoft.com" => url.contains("/addons"),
+        _ => false,
+    };
+    (url.starts_with("https://") || url.starts_with("http://")) && !store
+}
+
+/// Whether it can see or change this page without being asked to: `activeTab` only counts after a click.
+/// shortcut: `optional_host_permissions` count as not given, because WebView2 doesn't tell; look there when it does
+fn uses(m: &Value, url: &str) -> bool {
+    let has = |v: &Value, path: bool| v.as_array().into_iter().flatten().filter_map(Value::as_str).any(|p| fits(p, url, path));
+    let words = |v: &Value| v.as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect::<Vec<_>>();
+    let script = |s: &Value| {
+        let globs = |v: &Value| words(v).iter().any(|g| glob(g.as_bytes(), url.as_bytes(), true));
+        has(&s["matches"], true) && !has(&s["exclude_matches"], true) && !globs(&s["exclude_globs"]) && (words(&s["include_globs"]).is_empty() || globs(&s["include_globs"]))
+    };
+    // these two reach every site without naming any
+    let everywhere = words(&m["permissions"]).iter().any(|p| p == "declarativeNetRequest" || p == "debugger");
+    runs_on(url) && (everywhere || has(&m["host_permissions"], false) || m["content_scripts"].as_array().into_iter().flatten().any(script))
+}
+
+/// Whether a pattern such as `*://*.example.com/a/*` is about this address. Permissions leave out the `path`.
+fn fits(pattern: &str, url: &str, path: bool) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else { return false };
+    if pattern == "<all_urls>" {
+        return true;
+    }
+    let Some((want, place)) = pattern.split_once("://") else { return false };
+    let (want_host, want_path) = place.split_at(place.find('/').unwrap_or(place.len()));
+    let rest = &rest[..rest.find('#').unwrap_or(rest.len())];
+    let (at, at_path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let name = host(url).to_ascii_lowercase();
+    let port = at.rsplit_once('@').map_or(at, |x| x.1)[name.len()..].trim_start_matches(':');
+    let port = if !port.is_empty() { port } else if scheme == "https" { "443" } else { "80" };
+    // the colons inside [::1] are no port
+    let (want_name, want_port) = match want_host.rsplit_once(':') {
+        Some((n, p)) if !p.contains(']') => (n, p),
+        _ => (want_host, "*"),
+    };
+    let want_name = want_name.to_ascii_lowercase();
+    let same = match want_name.strip_prefix("*.") {
+        Some(base) => name.strip_suffix(base).is_some_and(|sub| sub.is_empty() || sub.ends_with('.')),
+        None => want_name == "*" || want_name == name,
+    };
+    (want == "*" || want == scheme) && same && (want_port == "*" || want_port == port) && (!path || glob(want_path.as_bytes(), if at_path.is_empty() { b"/" } else { at_path.as_bytes() }, false))
+}
+
+/// `*` is anything, and with `one` a `?` is any single letter.
+fn glob(pattern: &[u8], text: &[u8], one: bool) -> bool {
+    let (mut p, mut t, mut star) = (0, 0, None);
+    while t < text.len() {
+        if pattern.get(p) == Some(&b'*') {
+            star = Some((p, t));
+            p += 1;
+        } else if pattern.get(p).is_some_and(|c| *c == text[t] || one && *c == b'?') {
+            (p, t) = (p + 1, t + 1);
+        } else if let Some((sp, st)) = star {
+            star = Some((sp, st + 1));
+            (p, t) = (sp + 1, st + 1);
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|c| *c == b'*')
 }
 
 /// The files with an extension's icon, the best one for this many pixels first. Each is only read when it is asked for.
@@ -336,6 +422,34 @@ mod tests {
     }
 
     #[test]
+    fn sites_of_an_extension() {
+        let on = |p: &str, url: &str| fits(p, url, true);
+        for url in ["https://x.com/", "http://a.x.com/b?c#d", "https://X.com", "https://me@x.com:8080/b"] {
+            assert!(on("<all_urls>", url) && on("*://*/*", url) && on("*://*.x.com/*", url), "{url}");
+        }
+        assert!(!on("*://*.x.com/*", "https://ax.com/") && !on("*://x.com/*", "https://a.x.com/") && !on("*://*.x.com/*", "https://x.com.evil.org/") && !on("*://x.com/*", "https://evil.org/?u=https://x.com/"));
+        assert!(!on("http://x.com/*", "https://x.com/") && on("https://x.com/*", "https://x.com/?a"));
+        assert!(on("*://x.com/a/*", "https://x.com/a/b") && !on("*://x.com/a/*", "https://x.com/b") && fits("*://x.com/a/*", "https://x.com/b", false));
+        assert!(on("*://x.com/*.html?a=*", "https://x.com/i.html?a=1") && !on("*://x.com/a?c", "https://x.com/abc") && !on("*://x.com/a", "https://x.com/a/b") && on("*://x.com/a", "https://x.com/a#b"));
+        assert!(on("http://localhost:80/*", "http://localhost/") && !on("http://localhost:81/*", "http://localhost/") && on("http://localhost/*", "http://localhost:81/") && on("http://localhost:*/*", "http://localhost:81/"));
+        assert!(on("http://[::1]/*", "http://[::1]:81/a") && !on("", "https://x.com/") && !on("x.com", "https://x.com/") && !on("*://x.com/*", "about:blank") && on("*://*/*", "https://é.com/é"));
+
+        let x = |m: Value, url: &str| uses(&m, url);
+        let j = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+        let all = r#"{"host_permissions":["<all_urls>"],"content_scripts":[{"matches":["*://x.com/*"],"exclude_matches":["*://x.com/no/*"]}]}"#;
+        assert!(x(j(all), "https://x.com/no/1") && x(j(all), "https://y.com/"));
+        for url in ["", "about:blank", "file:///C:/a.html", "chrome-extension://abc/p.html", "https://chromewebstore.google.com/detail/x", "https://microsoftedge.microsoft.com/addons/x"] {
+            assert!(!x(j(all), url), "{url}");
+        }
+        let script = j(r#"{"content_scripts":[{"matches":["*://x.com/*"],"exclude_matches":["*://x.com/no/*"],"exclude_globs":["*secret?"]},{"matches":["*://y.com/*"],"include_globs":["*go*"]}]}"#);
+        for (url, is) in [("https://x.com/", true), ("https://x.com/no/1", false), ("https://x.com/secret1", false), ("https://x.com/secret", true), ("https://y.com/", false), ("https://y.com/go", true)] {
+            assert_eq!(uses(&script, url), is, "{url}");
+        }
+        assert!(!x(j(r#"{"permissions":["activeTab","scripting","storage"],"optional_host_permissions":["<all_urls>"]}"#), "https://x.com/"));
+        assert!(x(j(r#"{"permissions":["declarativeNetRequest"]}"#), "https://x.com/") && !x(Value::Null, "https://x.com/") && !x(j(r#"{"host_permissions":7,"content_scripts":{}}"#), "https://x.com/"));
+    }
+
+    #[test]
     fn manifests() {
         let dir = std::env::temp_dir().join(format!("aqualite-ext-{}", std::process::id()));
         fs::create_dir_all(dir.join("_locales/en")).unwrap();
@@ -343,13 +457,17 @@ mod tests {
         fs::write(dir.join("_locales/en/messages.json"), r#"{"AppName":{"message":"Real name"}}"#).unwrap();
         put(r#"{"manifest_version":3,"name":"__MSG_appname__","default_locale":"en","permissions":["storage"],
             "content_scripts":[{"matches":["*://*/*"]}],"action":{"default_popup":"/p.html"}}"#);
+        let f = facts(&dir, "https://x.com/");
+        assert!(popup(&dir).is_some_and(|p| p == "p.html") && f.used && f.options.is_none());
         let o = inspect(&dir).ok().unwrap();
         assert_eq!(o.name, "Real name");
         assert!(o.wants == "- Read and change everything on every website you visit\n");
-        assert_eq!(page(&dir).as_deref(), Some("p.html"));
         assert!(matches!(about(&dir), (Ok(o), true, v) if o.name == "Real name" && v.is_empty()));
         put(r#"{"manifest_version":3,"name":"__MSG_appname__","default_locale":"../_locales/en"}"#);
         assert_eq!(inspect(&dir).ok().unwrap().name, "__MSG_appname__");
+        put(r#"{"manifest_version":3,"name":"Set","options_page":"/o.html"}"#);
+        let f = facts(&dir, "https://x.com/");
+        assert!(popup(&dir).is_none() && !f.used && f.options.as_deref() == Some("o.html"));
         put(r#"{"manifest_version":2,"name":"Old","version":"1.2"}"#);
         assert!(inspect(&dir).is_err_and(|e| e.contains("Old")));
         assert!(matches!(about(&dir), (Err(_), false, v) if v == "1.2"));

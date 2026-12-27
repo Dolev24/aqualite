@@ -73,6 +73,7 @@ pub fn show_menu(hwnd: HWND) {
         match menu.under {
             Some(Under::Part(part)) => drop_click(hwnd, |p| read_at(hwnd, |a| a.part_at(p)).flatten() == Some(part)),
             Some(Under::Row(r)) => drop_click(list, |p| PtInRect(&r, p).as_bool()),
+            Some(Under::Child(h, r)) => drop_click(h, |p| PtInRect(&r, p).as_bool()),
             None => {}
         }
         ZOOM.set(None);

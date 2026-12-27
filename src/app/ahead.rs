@@ -63,8 +63,17 @@ impl App {
     /// The page in this tab, or the one that loads ahead, has something to show.
     pub(super) fn drawn(&mut self, id: u32) {
         let ahead = self.scout.as_ref().filter(|s| s.id == id).and_then(Scout::page);
+        let mut came = false;
         if let Some(p) = ahead.or_else(|| self.tabs.iter().find(|t| t.id == id).and_then(Tab::page)) {
+            came = !p.is_there();
             p.drawn();
+        }
+        let waited = self.stay.as_ref().is_some_and(|s| s.is_for(id));
+        if waited {
+            self.end_stay();
+        }
+        if waited || came && self.in_view(id) {
+            self.layout();
         }
     }
 

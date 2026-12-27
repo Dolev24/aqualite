@@ -59,6 +59,7 @@ pub const TIMER_LEAVE: usize = 9;
 pub const TIMER_PEEK: usize = 10;
 pub const TIMER_AHEAD: usize = 13;
 pub const TIMER_SLIDE: usize = 14;
+pub const TIMER_STAY: usize = 15;
 
 /// What every window of this program has in common.
 struct Setup {
@@ -349,6 +350,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_TIMER if wp.0 == TIMER_KEY => push(Ev::KeyTimeout),
             WM_TIMER if wp.0 == TIMER_PEEK => push(Ev::Peek),
             WM_TIMER if wp.0 == TIMER_AHEAD => push(Ev::Ahead),
+            WM_TIMER if wp.0 == TIMER_STAY => push(Ev::StayOver),
             WM_TIMER if wp.0 == TIMER_LEAVE => push(Ev::Leave),
             WM_COPYDATA => {
                 // a second copy was started with a link: open it here
@@ -594,6 +596,7 @@ fn own_key(msg: &MSG) -> bool {
                         VK_RETURN if on_find && read_at(main, App::writes_note) == Some(true) => Action::AddNote,
                         VK_RETURN if on_find && read_at(main, App::found_setting) == Some(true) => Action::FocusList,
                         VK_RETURN if on_find => Action::OpenRow,
+                        VK_TAB if on_find && shift && read_at(main, App::has_sections) == Some(true) => return next(main, true),
                         VK_DOWN | VK_TAB if on_find => Action::FocusList,
                         VK_ESCAPE if on_find => Action::ClearFind,
                         VK_TAB if on_list => return next(main, shift),

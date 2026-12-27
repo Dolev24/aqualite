@@ -290,6 +290,7 @@ impl App {
 
     pub(super) fn load_failed(&mut self, id: u32, code: i32) {
         let front = self.is_active(id);
+        self.stay_for_nothing(id);
         if code == 0 && front {
             self.look_alike(id);
             let file = self.tab(id).map(|t| t.url.clone()).filter(|u| self.has_copy(u)).map(|u| self.copy_file(&u));

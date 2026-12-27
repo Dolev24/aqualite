@@ -28,6 +28,7 @@ about 10 MB. Pages are drawn by WebView2, the Chromium engine that comes with Wi
   when you open them. "Memory saver" in Settings has two milder choices, and lets you set each time yourself, a memory
   limit, and sites that stay loaded. More is saved on battery, during games and while the window is minimised. Tabs that
   play sound, are downloading, or hold something you typed are not shut down.
+- **Settings in sections.** A menu at the left has thirteen of them, and one search box looks through all.
 - **Lighting and dark mode, built in.** The moon in the toolbar has sliders for brightness, contrast, vibrance, sepia and grayscale
   that work on every page, and pages in their original colours, dark or light. Dark mode has the engine of the [Dark Reader](https://github.com/darkreader/darkreader) extension with its
   fixes for thousands of websites, so pages look the same as with that, and the same choices: fonts, a list of sites, settings for one site, and hours, sunset or Windows
@@ -60,13 +61,16 @@ every feature of Chrome, Edge, Firefox, Brave and Opera whether it is here, and 
 
 Open an extension's page in the Chrome Web Store and click "Add to Aqualite", the button that says "Add to
 Chrome" in Chrome. Aqualite shows what the extension may do and asks before adding it. Themes can't be added.
-The puzzle piece in the toolbar opens an extension's pop-up and adds one from a folder. The extensions page switches them
-off and on, and removes them. Both show each extension's own icon, or a puzzle piece when it has none that can be drawn
-(SVG can't).
+The puzzle piece in the toolbar lists them: those that can see or change the open page first. A click on one opens its
+pop-up, and the pin gives it an icon of its own in the toolbar. The three dots, or a right-click on such an icon, have its
+options, switch it off and on, and remove it. The extensions page does the same, says what each may do, and adds one from a
+folder. An extension without an icon that can be drawn (SVG can't) has a puzzle piece. In a narrow window the icons that
+don't fit stay in the list.
 
 WebView2 runs the extensions but offers less than Chrome does:
 
-- No toolbar icons or badges. Extensions that only react to a click on their icon can't be started.
+- No numbers on the icons. Extensions that only react to a click on their icon can't be started.
+- No access per site: an extension can see the sites it asked for when it was added.
 - An extension's background part can't tell which tab is in front, so per-site switches may not work in
   some pop-ups (Dark Reader's, for example). Pop-ups that look it up themselves are fine.
 - Only current extensions (Manifest V3).
@@ -126,6 +130,7 @@ A copy you build yourself looks for updates here too, and would be replaced by t
 | `src/app/privacy.rs`, `extra.rs`, `bar.rs` | Cookies page, safety check and locking; smaller tools; the address bar |
 | `src/app/ahead.rs` | Starting the engine, and loading a site, before it is asked for |
 | `src/app/drop.rs`, `access.rs`, `webapps.rs` | What is dropped on the window, screen readers, the list of site apps |
+| `src/app/stay.rs` | The page in view staying until the page of a new tab can be seen |
 | `src/app/slide.rs` | The tabs making room when one is opened, and moving into the gap when one is closed |
 | `src/app/scroll.rs` | Scrolling and keyboard movement in those pages |
 | `src/app/library.rs` | Downloads, notes, undo, import, backup, clearing |
@@ -133,6 +138,7 @@ A copy you build yourself looks for updates here too, and would be replaced by t
 | `src/commands.rs`, `src/settings.rs` | The tables of commands with their keys, and of settings |
 | `src/ask.rs`, `src/system.rs`, `src/tools.rs`, `src/sites.rs` | Questions, small Windows things, scripts for pages, what is kept for each site |
 | `src/app/icons.rs` | The icons, drawn as lines |
+| `src/app/exts.rs` | Pinned extensions, and the list under the puzzle piece |
 | `src/app/card.rs` | The card for questions and messages |
 | `src/app/unmark.rs` | The card that asks before the star removes a bookmark |
 | `src/app/volume.rs` | The speaker button, its slider and the list of all tabs |

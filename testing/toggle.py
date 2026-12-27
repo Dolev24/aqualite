@@ -22,7 +22,7 @@ def press(x, y=58, down=0x201, hold=.05):
 
 
 def menus():
-    return dialogs('#32768')
+    return dialogs('#32768') + dialogs('Aqualite extensions')
 
 
 def check(what, want):
@@ -35,7 +35,7 @@ def check(what, want):
 def close():
     for _ in range(4):
         if menus():
-            key(27)
+            key(27, next((children(h, 'ListBox')[0] for h in dialogs('Aqualite extensions')), None))
             time.sleep(.3)
 
 
@@ -99,6 +99,8 @@ def row(word):
 def rows():
     for page, word, aside in (('Settings', 'Search engine', 30), ('Bookmarks', 'Three', 15)):
         command(page)
+        if page == 'Settings':
+            section('Search engine')
         h, r = row(word)
         s = u.GetDpiForWindow(C.c_void_p(win())) / 96
 

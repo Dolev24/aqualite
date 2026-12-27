@@ -10,6 +10,7 @@ mod draw;
 mod drop;
 mod emoji;
 mod extra;
+mod exts;
 mod faces;
 pub mod icons;
 mod layout;
@@ -22,6 +23,7 @@ mod privacy;
 mod scroll;
 mod several;
 mod split;
+mod stay;
 mod site;
 mod slide;
 mod tabs;
@@ -48,8 +50,8 @@ pub use theme::{AS_WINDOWS, Colour, HUES, OWN_ACCENT, THEMES, read_colour};
 pub use volume::Input;
 
 use crate::{
-    TIMER_CLOCK, TIMER_KEY, TIMER_LEAVE, TIMER_NOTICE, TIMER_AHEAD, TIMER_PEEK, TIMER_SCROLL, TIMER_SLIDE, WM_MENU, ask::{Ask, ask, tell}, check_channels, commands::{Needs, command, hint}, ext::{self, Installed}, fetch_extension,
-    settings::{SAVERS, Setting, ZOOMS}, commands, frames, shield, sites, store::{self, Entry, LATER, Store, host, resolve}, system, tools, twitch, update, web::{self, Asking, Page, Permit, Popup, Process, is_panel},
+    TIMER_CLOCK, TIMER_KEY, TIMER_LEAVE, TIMER_NOTICE, TIMER_AHEAD, TIMER_PEEK, TIMER_SCROLL, TIMER_SLIDE, TIMER_STAY, WM_MENU, ask::{Ask, ask, tell}, check_channels, commands::{Needs, command, hint}, ext::{self, Installed}, fetch_extension,
+    settings::{SAVERS, SECTIONS, Setting, TABLE, ZOOMS}, commands, frames, shield, sites, store::{self, Entry, LATER, Store, host, resolve}, system, tools, twitch, update, web::{self, Asking, Page, Permit, Popup, Process, is_panel},
 };
 use dark::DarkMenu;
 use library::{Down, Undo};
@@ -195,6 +197,11 @@ pub enum Ev {
     /// The address bar or the search box lost the keyboard.
     Left(HWND),
     OpenExtension(String),
+    /// An icon in the toolbar, or no longer.
+    PinExtension(String, bool),
+    SwitchExtension(String, bool),
+    ExtensionOptions(String),
+    AskRemoveExtension(String),
     Offer(std::result::Result<ext::Offer, String>),
     AddExtension(PathBuf),
     DiscardOffer(PathBuf),
@@ -309,6 +316,8 @@ pub enum Ev {
     Parsed(u32),
     /// The page in this tab has drawn something for the first time.
     Drawn(u32),
+    /// It asks for something, so it has to be seen: a name and a password.
+    ShowNow(u32),
     /// A page that is being translated wants these texts.
     LiveTexts(u32, String),
     /// Whether it is the language of the page, and which.
@@ -371,6 +380,7 @@ pub enum Ev {
     /// The dark reader in a page asks something.
     Dark(u32, crate::dark::Asked),
     DarkMenu(dark::Input),
+    Exts(exts::Input),
     Saved(Option<PathBuf>, bool),
     ShowFile(PathBuf),
     Copied(u32),
@@ -388,6 +398,8 @@ pub enum Ev {
     Undo,
     /// Time to look whether what is being typed can load already.
     Ahead,
+    /// The page before has been in view long enough.
+    StayOver,
     Started, Close, Tick, Layout, Moved, Focus, Theme, Repaint, SleepCheck, Shutdown, Leave,
 }
 
@@ -398,7 +410,7 @@ impl Ev {
             Ev::PageReady(id, _) | Ev::Loading(id, _) | Ev::Instead(id, ..) | Ev::NewDocument(id) | Ev::Dark(id, _) | Ev::Kept(id) | Ev::Visited(id) | Ev::Failed(id, _) | Ev::Url(id, _) | Ev::Title(id, _) | Ev::CanMove(id, ..)
             | Ev::Icon(id, ..) | Ev::Zoomed(id, _) | Ev::Blocked(id) | Ev::CloseTab(id) | Ev::CloseAnyway(id) | Ev::FullScreen(id, _) | Ev::Download(id, ..) | Ev::Idle(id, ..) | Ev::Frozen(id)
             | Ev::Typed(id, _) | Ev::PopupRefused(id) | Ev::OfferKey(id, _) | Ev::KeyUsed(id, _) | Ev::PageFocus(id) | Ev::Volume(id, _) | Ev::Sound(Input::Playing(id, _) | Input::Limited(id, _) | Input::Set(id, _) | Input::Slide(id, _))
-            | Ev::Answer(id, ..) | Ev::HidePart(id, ..) | Ev::Copied(id) | Ev::TranslationShown(id, ..) | Ev::TranslateAs(id, _) | Ev::Translated(id, _) | Ev::Parsed(id) | Ev::Drawn(id) | Ev::LiveTexts(id, _) | Ev::LiveOff(id) | Ev::Gesture(id, ..) | Ev::Popup(Popup { opener: id, .. }, _) => Some(*id),
+            | Ev::Answer(id, ..) | Ev::HidePart(id, ..) | Ev::Copied(id) | Ev::TranslationShown(id, ..) | Ev::TranslateAs(id, _) | Ev::Translated(id, _) | Ev::Parsed(id) | Ev::Drawn(id) | Ev::ShowNow(id) | Ev::LiveTexts(id, _) | Ev::LiveOff(id) | Ev::Gesture(id, ..) | Ev::Popup(Popup { opener: id, .. }, _) => Some(*id),
             _ => None,
         }
     }
@@ -478,7 +490,8 @@ enum View {
 /// Work for the panel, a page outside the tabs that shows extension pop-ups. Other work that needs a
 /// running page, like adding extensions, is done there too, because there may be no other.
 enum Job {
-    Show(String),
+    /// The id of the extension, and its page.
+    Show(String, String),
     Add(PathBuf),
     Remove(String),
     Enable(String, bool),
@@ -540,6 +553,8 @@ struct Tab {
     original: Option<(String, String)>,
     /// The address its page is loading out of sight, for an empty tab whose user is still typing it. Empty: none yet.
     ahead: Option<String>,
+    /// What is open on the Settings page, by its place in `settings::SECTIONS`.
+    section: usize,
 }
 
 struct Group {
@@ -628,10 +643,14 @@ pub enum Part {
     /// Between two rows of pages.
     Divider2,
     Reader, Translate, Dark,
+    /// The icon of an extension, by its place in `Store::pins`.
+    Pinned(usize),
     /// In the address bar: the page's address to the clipboard.
     Copy,
     /// The name of the workspace.
     Space,
+    /// In the menu of the Settings page, by its place in `settings::SECTIONS`.
+    Section(usize),
 }
 
 fn rgb(c: u32) -> COLORREF {
@@ -672,6 +691,7 @@ pub struct App {
     ahead_want: RefCell<Option<String>>,
     /// One transient off-screen page preloading a bookmark or typed address over an active web tab.
     scout: Option<ahead::Scout>,
+    stay: Option<stay::Stay>,
     /// Suggestions under the address bar.
     pub drop: HWND,
     /// Tells what has been done, at the bottom of the window, for a few seconds.
@@ -717,6 +737,8 @@ pub struct App {
     panel: View,
     panel_id: u32,
     panel_shown: bool,
+    /// The extension whose pop-up that is.
+    panel_of: Option<String>,
     /// Each with the container it is for.
     jobs: Vec<(u8, Job)>,
     panel_jar: u8,
@@ -770,8 +792,8 @@ pub struct App {
     /// All windows share one list.
     downs: Rc<RefCell<Vec<Down>>>,
     notes: Vec<Entry>,
-    /// The groups of settings that are unfolded.
-    unfolded: Vec<&'static str>,
+    /// All mouse cursors show on the Settings page.
+    more_cursors: bool,
     /// The folder that the Bookmarks page shows.
     folder: Option<String>,
     /// What to clear, in the order of `web::CLEAR_KINDS`, and how far back.
@@ -815,6 +837,7 @@ pub struct App {
     sound: Sound,
     unmark: Option<unmark::Unmark>,
     dark: DarkMenu,
+    exts: exts::Exts,
     theme: Theme,
     font: HFONT,
     tab: HFONT,
@@ -850,13 +873,13 @@ impl App {
         store.trim_history(now());
         let mut app = Self {
             hwnd: w.hwnd, edit: w.edit, find: w.find, list: w.list, scroll_bar: w.scroll_bar, drop: w.drop, notice: w.notice, panel_box: w.panel_box, tip: w.tip,
-            scroll: Scroll::default(), pull: None, rects: vec![], room: 0, mouse: POINT::default(), aim: None, ahead_want: RefCell::new(None), scout: None, news: String::new(), news_button: None, undo: None,
+            scroll: Scroll::default(), pull: None, rects: vec![], room: 0, mouse: POINT::default(), aim: None, ahead_want: RefCell::new(None), scout: None, stay: None, news: String::new(), news_button: None, undo: None,
             closed: if private { vec![] } else { store.read("closed.txt") }, notes: if private { vec![] } else { store.read("notes.txt") }, downs: Down::shared(&store),
             store, dir, bare, gone: false, desk: 0, parked: false, backdrop: Default::default(), asked: String::new(), asking: false, engine_words: Default::default(), peeking: false, side_open: false, name: String::new(), applied: Cell::new(0), picked: vec![], drag: None, drop_state: Default::default(), unread: Cell::new(0), engine_fault: String::new(), tabs: vec![], groups: vec![], active: 0, pair: None, first_tab: Cell::new(0), follow: Cell::new(true),
-            panel: View::None, panel_id: web::PANELS + next_id(), panel_shown: false, jobs: vec![], panel_jar: 0, translating: None, engine: live::Engine::new(), fetching_page: false, fetching: false, clearing: 0, rows: vec![], drops: vec![], update: None, offered: None, bar_widths: vec![], menu: None, hover: None, focus: None, restore: None,
-            page_full: false, on_top: false, tab_width: Cell::new(None), drop_mouse: POINT::default(), over: None, cross: None, slide: None, unfolded: vec![], folder: None,
+            panel: View::None, panel_id: web::PANELS + next_id(), panel_shown: false, panel_of: None, jobs: vec![], panel_jar: 0, translating: None, engine: live::Engine::new(), fetching_page: false, fetching: false, clearing: 0, rows: vec![], drops: vec![], update: None, offered: None, bar_widths: vec![], menu: None, hover: None, focus: None, restore: None,
+            page_full: false, on_top: false, tab_width: Cell::new(None), drop_mouse: POINT::default(), over: None, cross: None, slide: None, more_cursors: false, folder: None,
             clear: [true, true, true, true, false, false], clear_from: 0, permits: vec![], jars: vec![], glass: false, trying: None, dock: None, dock_wide: 400, site_menu: None, processes: vec![], used: vec![], first_run, last_tabs: vec![], running: false, scale: 100, turned: 0, leaving: false,
-            sleep_after: Duration::ZERO, close_after: Duration::ZERO, sleep_ticks: 0, trim_frozen: false, last_pressure: None, was_minimised: false, channels_checked: None, sound: Sound::default(), unmark: None, dark: DarkMenu::default(), theme: look(0, 0, true, false, 0, [None; 4]),
+            sleep_after: Duration::ZERO, close_after: Duration::ZERO, sleep_ticks: 0, trim_frozen: false, last_pressure: None, was_minimised: false, channels_checked: None, sound: Sound::default(), unmark: None, dark: DarkMenu::default(), exts: Default::default(), theme: look(0, 0, true, false, 0, [None; 4]),
             font: HFONT::default(), tab: HFONT::default(), small: HFONT::default(), big: HFONT::default(), clock: HFONT::default(), icons: HFONT::default(), field_brush: HBRUSH::default(), bar_brush: HBRUSH::default(),
         };
         app.apply_settings();
@@ -1020,6 +1043,7 @@ impl App {
     }
 
     pub fn handle(&mut self, ev: Ev) {
+
         if self.gone && !matches!(ev, Ev::Leave) {
             // a page can still come up in a window that has just lost all its tabs
             if let Ev::PageReady(_, Ok(p)) = ev {
@@ -1066,15 +1090,20 @@ impl App {
             Ev::Env(res) => self.env_ready(res),
             Ev::PageReady(id, res) => self.page_ready(id, res),
             Ev::Loading(id, on) => {
-                if !on {
-                    self.drawn(id); // one that is out of sight doesn't draw
-                }
                 if let Some(s) = self.scout.as_mut().filter(|s| s.id == id) {
                     s.loading = on;
+                    if !on {
+                        self.drawn(id);
+                    }
                     return;
                 }
                 if let Some(t) = self.tab(id) {
                     t.loading = on;
+                }
+                // a pop-up is an empty page first
+                let blank = self.tab(id).and_then(|t| t.page()).is_some_and(Page::is_blank);
+                if !blank && !self.stay_on(id, on) && !on {
+                    self.drawn(id); // one that is out of sight doesn't draw
                 }
                 self.repaint();
             }
@@ -1092,8 +1121,9 @@ impl App {
                 }
                 if let Some(t) = self.tab(id) {
                     (t.typed, t.closing, t.picking, t.speed, t.offers) = (Typed::Nothing, false, false, 1., (false, false));
-                    if let Some(p) = t.page() {
-                        p.new_document();
+                    let came = t.page().is_some_and(Page::new_document);
+                    if came && self.in_view(id) && !self.stays() {
+                        self.layout();
                     }
                 }
                 self.fit_site(id);
@@ -1103,6 +1133,7 @@ impl App {
                 self.live_back(id);
             },
             Ev::DarkMenu(input) => self.dark_event(input),
+            Ev::Exts(input) => self.exts_event(input),
             Ev::Dark(id, asked) => {
                 if let Some(p) = self.scout.as_ref().filter(|s| s.id == id).and_then(ahead::Scout::page) {
                     p.answer(asked);
@@ -1217,6 +1248,13 @@ impl App {
             Ev::ForgetSite(site) => self.forget_history(|e| host(&e.url) == site, "Removed from history."),
             Ev::FindSetting(text) => {
                 self.open_list(Kind::Settings);
+                if let Some(i) = SECTIONS.iter().position(|s| *s == text) {
+                    return self.go_section(i);
+                }
+                // where it goes back to once the search is cleared
+                if let Some(i) = TABLE.iter().find(|i| i.name == text) {
+                    self.tabs[self.active].section = i.group.section();
+                }
                 let _ = unsafe { SetWindowTextW(self.find, &HSTRING::from(text)) };
             }
             Ev::ClearFrom(i) => {
@@ -1235,7 +1273,7 @@ impl App {
                     self.start_page(id, None);
                     self.layout();
                 } else {
-                    self.select_id(id);
+                    self.select_new(id);
                 }
             }
             // it asked for a small window of its own
@@ -1270,7 +1308,10 @@ impl App {
                     self.say_with("A newer page engine is here, with security fixes.".into(), "Restart pages", Ev::Do(Action::NewEngine));
                 }
             }
-            Ev::Download(id, op, asking) => self.download_started(id, op, asking),
+            Ev::Download(id, op, asking) => {
+                self.download_started(id, op, asking);
+                self.stay_for_file(id);
+            }
             Ev::DownloadNews(n) => self.download_news(n),
             Ev::SaveTo(n, to) => self.download_place(n, to),
             Ev::DownloadDo(n, what) => self.download_do(n, what),
@@ -1332,11 +1373,11 @@ impl App {
                 let _ = unsafe { SetWindowTextW(self.edit, &HSTRING::from(self.address(false))) };
                 self.repaint();
             }
-            Ev::OpenExtension(id) => {
-                if let Some(page) = self.store.extensions.iter().find(|e| e.id == id).and_then(|e| ext::page(&e.dir)) {
-                    self.panel_job(Job::Show(format!("chrome-extension://{id}/{page}")));
-                }
-            }
+            Ev::OpenExtension(id) => self.open_extension(id),
+            Ev::PinExtension(id, on) => self.pin_extension(&id, on),
+            Ev::SwitchExtension(id, on) => self.panel_job(Job::Enable(id, on)),
+            Ev::ExtensionOptions(id) => self.extension_options(&id),
+            Ev::AskRemoveExtension(id) => self.ask_remove_extension(id),
             Ev::Offer(offer) => self.review_offer(offer),
             Ev::AddExtension(dir) => self.add_extension(dir),
             Ev::DiscardOffer(dir) => self.delete_copy(&dir),
@@ -1351,7 +1392,7 @@ impl App {
                         let text = format!("{} {}.", if known { "Updated" } else { "Added" }, e.name);
                         list.push(e);
                         self.store.set_extensions(list);
-                        self.fill_list();
+                        self.extensions_changed();
                         if self.live().is_some() {
                             self.say_with(text, "Reload page", Ev::Do(Action::Reload));
                         } else {
@@ -1367,7 +1408,8 @@ impl App {
                 let (gone, keep): (Vec<_>, Vec<_>) = self.store.extensions.drain(..).partition(|e| e.id == id);
                 self.store.set_extensions(keep);
                 gone.iter().for_each(|e| self.delete_copy(&e.dir));
-                self.refill();
+                self.store.pin(&id, false);
+                self.extensions_changed();
                 self.close_panel();
             }
             Ev::ExtensionSwitched(id, on) => {
@@ -1375,7 +1417,7 @@ impl App {
                 let mut list = self.store.extensions.clone();
                 list.iter_mut().filter(|e| e.id == id).for_each(|e| e.on = on);
                 self.store.set_extensions(list);
-                self.refill();
+                self.extensions_changed();
                 self.close_panel();
             }
             Ev::ExtensionFailed => {
@@ -1404,6 +1446,7 @@ impl App {
                 self.soon_ahead();
             }
             Ev::Ahead => self.look_ahead(),
+            Ev::StayOver => self.stay_over(),
             Ev::Recents if self.drops.is_empty() => self.recents(),
             Ev::Recents => {}
             Ev::HideDrops => self.hide_drops(),
@@ -1448,6 +1491,7 @@ impl App {
                 self.end_pull();
                 self.close_sound();
                 self.close_dark(false);
+                self.close_exts(false);
                 self.handle(Ev::ClosePanel);
                 self.leave_part();
                 // a click into the other half
@@ -1702,6 +1746,7 @@ impl App {
             Ev::Translated(id, answer) if id == self.engine.id => self.live_answer(&answer),
             Ev::Parsed(id) => self.live_next(id),
             Ev::Drawn(id) => self.drawn(id),
+            Ev::ShowNow(id) => self.show_now(id),
             Ev::LiveTexts(id, word) => self.live_texts(id, &word),
             Ev::LiveAs(page, lang) => self.live_as(page, lang),
             Ev::LiveAlways(lang) => self.live_always(lang),
@@ -1853,6 +1898,7 @@ impl App {
                 self.hide_drops();
                 self.on_minimise_change();
                 self.layout();
+                self.tip_again();
                 if self.front().is_some_and(|t| t.kind == Kind::Home) && !self.minimised() && self.room != self.home_room() {
                     self.refill();
                 }
@@ -2467,7 +2513,7 @@ impl App {
             }
             Action::ClearFind => drop(unsafe { SetWindowTextW(self.find, w!("")) }),
 
-            Action::Extensions => self.extensions_menu(),
+            Action::Extensions => self.toggle_exts(),
             Action::AddFromFolder => ask(Ask::Folder { title: "Choose the extension's folder (the one with manifest.json in it)".into(), then: Box::new(|p| Ev::Offer(ext::inspect(&p))) }),
             Action::AddFromStore if self.store.private => tell("Extensions are off in private windows. Add it in a normal window.".into()),
             Action::AddFromStore => {
@@ -2554,6 +2600,8 @@ impl App {
             "closed.txt" => self.closed = self.store.look(name).unwrap_or(std::mem::take(&mut self.closed)),
             "notes.txt" => self.notes = self.store.look(name).unwrap_or(std::mem::take(&mut self.notes)),
             "downloads.txt" => self.layout(),
+            "extensions.txt" => return self.extensions_changed(),
+            "pinned.txt" => self.pins_changed(),
             "dark.json" => self.dark_changed(),
             // nothing may be left of what was visited
             "history.txt" => self.tabs.iter_mut().for_each(|t| t.trail.retain(|u| self.store.history.iter().any(|e| e.url == *u))),

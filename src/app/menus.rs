@@ -33,6 +33,8 @@ pub enum Under {
     Part(Part),
     /// This much of the list of our own pages.
     Row(RECT),
+    /// This much of another window of ours.
+    Child(HWND, RECT),
 }
 
 pub(super) fn act(a: Action, name: impl Into<String>) -> Item {
@@ -82,6 +84,10 @@ pub(super) fn icon_of(ev: &Ev) -> Option<Icon> {
         Ev::MoveMark(_, by) => if *by < 0 { UP } else { DOWN },
         Ev::SortMarks(_) => SORT,
         Ev::OpenExtension(_) => PUZZLE,
+        Ev::PinExtension(_, on) => if *on { PIN } else { PIN_OFF },
+        Ev::SwitchExtension(_, on) => if *on { EYE } else { EYE_OFF },
+        Ev::ExtensionOptions(_) => SLIDERS,
+        Ev::AskRemoveExtension(_) => TRASH,
         Ev::FindSetting(_) => GEAR,
         Ev::Lend(..) => CLOCK,
         Ev::HideButton(_) => EYE_OFF,
@@ -228,7 +234,7 @@ impl App {
         let mut at = POINT { x: if right { r.right } else { r.left }, y: r.bottom };
         let _ = unsafe { ClientToScreen(self.hwnd, &mut at) };
         // on other parts, such as a tab, a click does something else and still has to
-        let under = Some(part).filter(|p| matches!(p, Part::Menu | Part::Shield | Part::Extensions | Part::Site | Part::Space | Part::Folder(_) | Part::MoreMarks)).map(Under::Part);
+        let under = Some(part).filter(|p| matches!(p, Part::Menu | Part::Shield | Part::Site | Part::Space | Part::Folder(_) | Part::MoreMarks)).map(Under::Part);
         self.show_menu(Menu { items, at, right, under });
     }
 
@@ -350,7 +356,13 @@ impl App {
             Part::Shield => return self.shield_menu(),
             Part::Dark => return self.act(Action::DarkMenu),
             Part::Site => return self.act(Action::SiteMenu),
-            Part::Extensions => return self.extensions_menu(),
+            Part::Extensions => return self.toggle_exts(),
+            Part::Pinned(i) => {
+                let Some(id) = self.pinned(i).map(|e| e.id.clone()) else { return };
+                let mut m = self.extension_items(&id);
+                m.insert(m.len() - 2, act(Action::ManageExtensions, "Manage extensions"));
+                m
+            }
             Part::Menu => return self.main_menu(),
             Part::Space => return self.spaces_menu(),
             Part::DockEdge => vec![act(Action::Dock, "Close the side panel")],
@@ -511,26 +523,6 @@ impl App {
         self.menu_under(part, part == Part::MoreMarks, items);
     }
 
-    pub(super) fn extensions_menu(&mut self) {
-        if self.store.private {
-            return self.act(Action::ManageExtensions);
-        }
-        faces::forget_extensions();
-        let mut m: Vec<Item> = self.store.extensions.iter().map(|e| {
-            let item = if e.on && ext::page(&e.dir).is_some() { Do(Ev::OpenExtension(e.id.clone()), clip(&e.name)) } else { with(icons::PUZZLE, Off(clip(&e.name))) };
-            match self.extension_face(&e.id, self.px(16)) {
-                Some(face) => Pic(self.menu_picture(Some(face), icons::PUZZLE), item.into()),
-                None => item,
-            }
-        }).collect();
-        if !m.is_empty() {
-            m.push(Line);
-        }
-        m.push(if self.store_id().is_some() { act(Action::AddFromStore, "Add the extension on this page") } else { Do(Ev::OpenAt("https://chromewebstore.google.com/category/extensions".into(), How::Tab), "Find extensions".into()) });
-        m.push(act(Action::ManageExtensions, "Manage extensions"));
-        self.menu_under(Part::Extensions, true, m);
-    }
-
     fn import_items(&self) -> Vec<Item> {
         let mut m: Vec<Item> = store::import_sources().iter().enumerate().map(|(i, s)| act(Action::Import(i), s.0)).collect();
         if !m.is_empty() {
@@ -599,6 +591,7 @@ impl App {
                 m
             }
             (Some(Gone::Look(name)), _) => vec![Do(Ev::AskLook(name.clone()), "Rename...".into()), Do(Ev::SaveLook(name.clone()), "Change it to what you have now".into()), Line, remove()],
+            (Some(Gone::Extension(id)), _) => self.extension_items(id),
             (Some(_), _) => vec![remove()],
             _ => return,
         };

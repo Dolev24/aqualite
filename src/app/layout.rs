@@ -21,16 +21,20 @@ fn window_of(sizes: &[i32], keep: Option<usize>, first: usize, room: i32) -> (us
     (first, fit(first))
 }
 
+/// How far the first section is below the toolbar, under the title of the Settings page.
+const MENU_TOP: i32 = 76;
+
 /// The parts of the window that a key press can reach, in order.
 #[derive(Clone, Copy, PartialEq)]
-enum Area { Address, Toolbar, Tabs, Bar, Notice, Page }
+enum Area { Address, Toolbar, Tabs, Bar, Notice, Menu, Page }
 
-const AREAS: [Area; 6] = [Area::Address, Area::Toolbar, Area::Tabs, Area::Bar, Area::Notice, Area::Page];
+const AREAS: [Area; 7] = [Area::Address, Area::Toolbar, Area::Tabs, Area::Bar, Area::Notice, Area::Menu, Area::Page];
 
 fn area_of(p: Part) -> Area {
     match p {
         Part::Tab(_) | Part::CloseTab(_) | Part::Mute(_) | Part::Group(_) | Part::Hidden(_) | Part::NewTab | Part::Search | Part::Space => Area::Tabs,
         Part::Bookmark(_) | Part::Folder(_) | Part::MoreMarks => Area::Bar,
+        Part::Section(_) => Area::Menu,
         _ => Area::Toolbar,
     }
 }
@@ -335,10 +339,69 @@ impl App {
         }
     }
 
+    pub fn has_sections(&self) -> bool {
+        self.front().is_some_and(|t| t.kind == Kind::Settings)
+    }
+
+    /// Whether the menu of the Settings page has room for its names. Without it shows only icons, in as many
+    /// columns as it takes to show them all.
+    pub(super) fn names_sections(&self) -> bool {
+        let area = self.content();
+        area.right - area.left >= self.menu_wide() + self.px(500) && self.section_row() >= self.tx(28)
+    }
+
+    fn menu_wide(&self) -> i32 {
+        self.tx(170) + self.px(56)
+    }
+
+    /// How high a line of that menu is, when each section has its own.
+    fn section_row(&self) -> i32 {
+        let area = self.content();
+        self.tx(38).min((area.bottom - area.top - self.px(MENU_TOP + 8)) / SECTIONS.len() as i32)
+    }
+
+    fn section_parts(&self) -> Vec<(Part, RECT)> {
+        let (area, p) = (self.content(), |v| self.px(v));
+        if !self.has_sections() {
+            return vec![];
+        }
+        if self.names_sections() {
+            let (row, top) = (self.section_row(), area.top + p(MENU_TOP));
+            return (0..SECTIONS.len()).map(|i| (Part::Section(i), RECT { left: area.left + p(12), right: area.left + self.menu_wide() - p(8), top: top + row * i as i32, bottom: top + row * (i as i32 + 1) - p(2) })).collect();
+        }
+        let lines = self.icon_lines();
+        (0..SECTIONS.len()).map(|i| {
+            let (x, y) = (area.left + p(8 + 38 * (i / lines) as i32), area.top + p(8 + 38 * (i % lines) as i32));
+            (Part::Section(i), RECT { left: x, top: y, right: x + p(36), bottom: y + p(36) })
+        }).collect()
+    }
+
+    fn icon_lines(&self) -> usize {
+        let area = self.content();
+        ((area.bottom - area.top - self.px(8)) / self.px(38)).clamp(1, SECTIONS.len() as i32) as usize
+    }
+
+    /// The room at the left of our own pages that is taken by a menu.
+    pub(super) fn menu_width(&self) -> i32 {
+        if !self.has_sections() {
+            0
+        } else if self.names_sections() {
+            self.menu_wide()
+        } else {
+            self.px(8 + 38 * SECTIONS.len().div_ceil(self.icon_lines()) as i32)
+        }
+    }
+
+    /// How far the search box is below the toolbar. On the Settings page it is above the title, because it looks through all sections.
+    pub(super) fn find_top(&self) -> i32 {
+        self.px(if self.has_sections() { 26 } else { 76 })
+    }
+
     /// Every clickable part of the window and where it is. Painting and hit testing both use this.
     pub(super) fn parts(&self) -> Vec<(Part, RECT)> {
         let mut out = vec![];
         out.extend(self.dividers());
+        out.extend(self.section_parts());
         let Some(tab) = self.front().filter(|_| self.bars()) else { return out };
         let (all, p, side, compact) = (self.client(), |v| self.px(v), self.on(Setting::Side), self.on(Setting::Compact));
         let (strip, w) = (self.strip_h(), all.right);
@@ -368,6 +431,7 @@ impl App {
         let web = tab.kind == Kind::Web;
         let mut right = if side { captions - p(48) } else { w - p(6) };
         let mut buttons = vec![(Part::Menu, 34), (Part::Extensions, 34)];
+        let pins = self.pins_on();
         if self.shows_downloads() {
             buttons.push((Part::Downloads, 34));
         }
@@ -376,14 +440,22 @@ impl App {
         } else if self.tabs.iter().any(|t| t.kind == Kind::Web) {
             buttons.push((Part::Sound, 34)); // for the sound of the other tabs
         }
-        for (part, w) in buttons.into_iter().filter(|b| self.wants(b.0)) {
+        buttons.retain(|b| self.wants(b.0));
+        // the icons of extensions only take what the address can spare. The rest is in the list under the button
+        let taken: i32 = buttons.iter().map(|b| p(b.1) + p(2)).sum();
+        let fit = (right - taken - left - p(8 + 240)).max(0) / p(36);
+        let place = buttons.iter().take_while(|b| matches!(b.0, Part::Menu | Part::Extensions)).count();
+        let shown = pins.into_iter().take(fit as usize).rev().map(|i| (Part::Pinned(i), 34)).collect::<Vec<_>>();
+        buttons.splice(place..place, shown);
+        for (part, w) in buttons {
             right -= p(w);
             out.push((part, button(right, p(w))));
             right -= p(2);
         }
         let f = RECT { left: left + p(4), top: strip + p(5), right: (right - p(4)).max(left + p(60)), bottom: bar - p(5) };
         out.push((Part::Address, f));
-        if tab.is_site() {
+        // the page in view isn't this site's yet
+        if tab.is_site() && !self.stays() {
             out.push((Part::Site, RECT { left: f.left + p(4), right: f.left + p(if self.warns(tab) { 116 } else { 32 }), top: f.top + p(1), bottom: f.bottom - p(1) }));
         }
         let mut right = f.right - p(6);
@@ -481,10 +553,16 @@ impl App {
         }
         let mut panes: Vec<(u32, RECT)> = vec![];
         if !minimised {
+            let front = self.active;
+            self.active = self.staying().unwrap_or(front);
             panes = self.panes();
+            self.active = front;
         }
-        for t in &mut self.tabs {
-            let pane = panes.iter().find(|p| p.0 == t.id).map(|p| p.1);
+        let stays = self.stays();
+        let front = self.tabs[self.active].id;
+        // what comes into view first, so that nothing shows through when the others go
+        let (seen, rest): (Vec<_>, Vec<_>) = self.tabs.iter_mut().map(|t| (panes.iter().find(|p| p.0 == t.id).map(|p| p.1), t)).partition(|(pane, _)| pane.is_some());
+        for (pane, t) in seen.into_iter().chain(rest) {
             if pane.is_some() {
                 // the user is looking at this one now: from its sound alone to the real page
                 (t.suspended, t.waiting) = (false, false); // being shown wakes it up
@@ -498,8 +576,8 @@ impl App {
                 // pages can't start playing while hidden, so one that is there for its sound sits just outside the window
                 let aside = t.player.then_some(RECT { left: -20, top: -20, right: -4, bottom: -11 });
                 // at its full size, so that nothing moves when it is wanted
-                let ahead = t.ahead.as_ref().map(|_| RECT { left: area.left - area.right - 8, right: -8, ..area });
-                p.show(pane.or(aside).or(ahead));
+                let ahead = (t.ahead.is_some() || stays && t.id == front || pane.is_some() && !p.is_there()).then_some(RECT { left: area.left - area.right - 8, right: -8, ..area });
+                p.show(pane.filter(|_| p.is_there()).or(aside).or(ahead));
             }
         }
         if let Some(p) = self.scout.as_ref().and_then(ahead::Scout::page) {
@@ -525,7 +603,7 @@ impl App {
         }
         let side = self.side();
         let finding = self.tabs[self.active].kind.hint().is_some();
-        let (top, h) = (area.top + self.px(76), self.tx(20).min(self.px(34)));
+        let (top, h) = (area.top + self.find_top(), self.tx(20).min(self.px(34)));
         place(self.find, RECT { left: side + self.px(38), top: top + (self.px(38) - h) / 2, right: self.right_edge() - self.px(14), bottom: top + (self.px(38) + h) / 2 }, finding);
         self.place_list();
         self.place_sound();
@@ -564,7 +642,7 @@ impl App {
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, style & !frame);
                 let r = mon.rcMonitor;
                 // the page first, so that it never stands small in a large empty window
-                if let Some(p) = self.live().filter(|_| self.beside().is_empty()) {
+                if let Some(p) = self.live().filter(|p| self.beside().is_empty() && !self.stays() && p.is_there()) {
                     p.show(Some(RECT { left: 0, top: 0, right: r.right - r.left, bottom: r.bottom - r.top }));
                 }
                 let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
@@ -585,7 +663,8 @@ impl App {
 
     /// The address to show; `full` while it is being edited.
     pub(super) fn address(&self, full: bool) -> String {
-        let Some(t) = self.front().filter(|t| t.is_site()) else { return String::new() };
+        // the page in view isn't this one's yet
+        let Some(t) = self.front().filter(|t| t.is_site() && (full || !self.stays())) else { return String::new() };
         if let Some(words) = self.words_of(&t.url) {
             return words;
         }
@@ -657,7 +736,8 @@ impl App {
         if let (true, View::Live(p)) = (self.panel_shown, &self.panel) {
             return p.focus();
         }
-        if self.keep_sound_focus() {
+        // the pop-up that is about to come takes it: a page that gets it now would close that again
+        if self.shown_extension().is_some() || self.keep_sound_focus() {
             return;
         }
         let Some(t) = self.front() else { return };
@@ -741,9 +821,9 @@ impl App {
         }
     }
 
-    /// What the tab under the mouse uses has become known.
+    /// What the tab under the mouse uses has become known, or the menu of Settings lost or got its names.
     pub(super) fn tip_again(&self) {
-        if let Some(p @ Part::Tab(_)) = self.hover {
+        if let Some(p @ (Part::Tab(_) | Part::Section(_))) = self.hover {
             self.show_tip(&self.tip_for(p));
         }
     }
@@ -777,6 +857,8 @@ impl App {
                 format!("{}\r\n{}", if g.folded { "Show these tabs:" } else { "Hide these tabs:" }, names.join("\r\n"))
             }),
             Part::Space => "Workspaces".into(),
+            Part::Section(_) if self.names_sections() => String::new(),
+            Part::Section(i) => SECTIONS[i].into(),
             Part::Hidden(n) => format!("{n} more. Click to search them"),
             Part::NewTab => hint(Action::NewTab),
             Part::Search => hint(Action::History),
@@ -808,6 +890,7 @@ impl App {
             Part::Sound => self.sound_tip(),
             Part::Extensions if self.store_id().is_some() => "Extensions. The one on this page can be added".into(),
             Part::Extensions => "Extensions".into(),
+            Part::Pinned(i) => self.pinned(i).map_or(String::new(), |e| cut(&e.name, 200)),
             Part::Menu => hint(Action::Menu),
             Part::Address | Part::Divider | Part::Divider2 | Part::DockEdge | Part::Min | Part::Max | Part::Close => String::new(),
         }
@@ -835,11 +918,14 @@ impl App {
         }
         self.leave_part();
         let Some(part) = part else { return };
+        let popup = self.shown_extension();
         (self.hover, self.over) = (Some(part), Some(p));
         self.handle(Ev::ClosePanel);
         match part {
             Part::Sound if was_open => {}
             Part::Star if asked => {}
+            // a second click closes it, also when it hasn't come yet
+            Part::Pinned(i) if popup.is_some() && self.pinned(i).map(|e| &e.id) == popup.as_ref() => self.jobs.retain(|j| !matches!(j.1, Job::Show(..))),
             // closes when the button is let go
             Part::CloseTab(i) => {
                 self.cross = Some(self.tabs[i].id);
@@ -922,8 +1008,10 @@ impl App {
             Part::Downloads => self.act(Action::Downloads),
             Part::Sound => self.open_sound(),
             Part::Extensions => self.act(Action::Extensions),
+            Part::Pinned(i) => if let Some(id) = self.pinned(i).map(|e| e.id.clone()) { self.open_extension(id) },
             Part::Menu => self.act(Action::Menu),
             Part::Space => self.act(Action::Spaces),
+            Part::Section(i) => self.go_section(i),
             Part::Divider | Part::Divider2 | Part::DockEdge | Part::Min | Part::Max | Part::Close => {} // the last three are handled as window frame buttons
         }
     }
@@ -993,6 +1081,7 @@ impl App {
                 Area::Toolbar => Some(Part::Back),
                 Area::Tabs => Some(Part::Tab(self.active)),
                 Area::Bar => self.bar_widths.first().map(|b| b.0),
+                Area::Menu => Some(Part::Section(self.front().map_or(0, |t| t.section))),
                 Area::Notice if !self.news.is_empty() && self.news_button.is_some() => {
                     self.leave_part();
                     let _ = unsafe { SetFocus(Some(self.notice)) };
@@ -1029,6 +1118,7 @@ impl App {
         let to = match key {
             PartKey::Left => at.saturating_sub(1),
             PartKey::Right => at + 1,
+            PartKey::Menu if area_of(now) == Area::Menu => at + 1, // the Down key, and there is no menu to open
             PartKey::First => 0,
             PartKey::Last => row.len(),
             PartKey::Press => return self.press(now),

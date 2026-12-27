@@ -111,6 +111,8 @@ try:
     u.SetWindowPos(C.c_void_p(win()), None, 40, 20, 0, 0, 0x15)
     for name in ('Settings', 'Help', 'Bookmarks'):
         l = page(name)
+        if name == 'Settings':
+            section('Appearance')  # the longest one
         for n in (3, 5, -2, 9, -4):
             wheel(l, n)
             post(l, 0x200, 100, 150 + n * 9)  # the highlight moves while it scrolls
@@ -118,7 +120,8 @@ try:
             same(f'{name} {n}', l)
 
     l = page('Settings')
-    wheel(l, 9)
+    section('Tabs')
+    wheel(l, 4)
     time.sleep(.4)
     before, switch = spoken(l), next(i for i in range(200) if row(l, i).top > 100)
     y = row(l, switch).top + 12

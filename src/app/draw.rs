@@ -198,6 +198,7 @@ impl App {
 
     pub(super) fn load_theme(&mut self) {
         self.scale = system::text_scale();
+        faces::forget_extensions(); // of the size they had
         self.drop_backdrop(); // it is faded towards the theme
         ROUND.store(CORNERS[self.setting(Setting::Corners)], Relaxed);
         self.load_colours();
@@ -293,7 +294,7 @@ impl App {
         let all = self.client();
         let Some(tab) = self.front() else { return };
         // draw off-screen first so nothing flickers
-        let only_top = tab.kind == Kind::Web && tab.page().is_some() && self.column() == 0 && self.beside().is_empty() && self.docked().is_none();
+        let only_top = tab.kind == Kind::Web && tab.page().is_some_and(Page::is_there) && self.column() == 0 && self.beside().is_empty() && self.docked().is_none();
         let (w, h) = (all.right.min(clip.right), if only_top { self.content().top } else { all.bottom }.min(clip.bottom));
         if w <= 0 || h <= 0 {
             return;
@@ -354,7 +355,7 @@ impl App {
             slide::within(dc, slid.room.filter(|_| *inside), || slide::draw_ghost(dc, *pic, *r));
         }
         let others = self.carry(&mut parts);
-        for (n, (part, r)) in parts.into_iter().enumerate().filter(|x| meets(&x.1.1)) {
+        for (n, (part, r)) in parts.into_iter().enumerate().filter(|x| meets(&x.1.1) && !matches!(x.1.0, Part::Section(_))) {
             let inside = match part {
                 Part::Tab(i) | Part::CloseTab(i) | Part::Mute(i) => !self.tabs[i].pinned,
                 part => matches!(part, Part::Group(_)),
@@ -530,11 +531,20 @@ impl App {
             // lit up on a store page, where it can add something
             Part::Extensions => {
                 let offer = self.store_id().is_some();
+                if self.exts.is_open() {
+                    fill_round(dc, r, p(6), th.hover);
+                }
                 icon(icons::PUZZLE, true, if offer { th.accent_text } else { th.text });
                 if offer {
                     fill_round(dc, RECT { left: r.right - p(11), right: r.right - p(5), top: r.top + p(4), bottom: r.top + p(10) }, p(3), th.accent_text);
                 }
             }
+            Part::Pinned(i) => if let Some(e) = self.pinned(i) {
+                if hot || self.panel_of.as_ref() == Some(&e.id) {
+                    fill_round(dc, r, p(6), th.hover);
+                }
+                self.draw_extension(dc, &e.id, th.text, r);
+            },
             Part::Menu => {
                 icon(icons::MENU, true, th.text);
                 if self.update.is_some() || web::NEWER.get() {
@@ -546,6 +556,7 @@ impl App {
                 self.label(dc, &self.name, self.tab, th.text, RECT { left: r.left + p(8), right: r.right - p(20), ..r }, DT_LEFT);
                 self.icon(dc, icons::DOWN, th.dim, RECT { left: r.right - p(22), right: r.right - p(2), ..r });
             }
+            Part::Section(_) => {} // `draw_sections` does those
             Part::Divider | Part::Divider2 | Part::DockEdge => fill(dc, r, if hot { th.hover } else { th.control }),
         }
     }
@@ -649,7 +660,10 @@ impl App {
         let (title, hint) = self.heading(tab);
         let below = self.list_top();
         let mut text = RECT { top: area.top + below, bottom: area.bottom, ..row(0, 0) };
-        if tab.kind != Kind::Home {
+        if tab.kind == Kind::Settings {
+            self.draw_sections(dc);
+            self.label(dc, &title, self.big, th.text, row(76, 114), DT_LEFT);
+        } else if tab.kind != Kind::Home {
             self.label(dc, &title, self.big, th.text, row(26, 64), DT_LEFT);
         } else if self.store.private {
             let pad = self.home_pad();
@@ -663,7 +677,7 @@ impl App {
         }
         self.write(dc, &hint, self.font, th.dim, text, DT_WORDBREAK | if tab.kind == Kind::Home { DT_CENTER } else { DT_LEFT });
         if tab.kind.hint().is_some() {
-            let f = RECT { left, right, top: area.top + p(76), bottom: area.top + p(76) + p(38) };
+            let f = RECT { left, right, top: area.top + self.find_top(), bottom: area.top + self.find_top() + p(38) };
             fill_round(dc, f, p(10), th.field);
             if unsafe { GetFocus() } == self.find {
                 ring(dc, f, p(10), p(2), th.accent_text);
@@ -671,6 +685,34 @@ impl App {
                 ring(dc, f, p(10), p(1), th.control);
             }
             self.icon(dc, if tab.kind == Kind::Notes { icons::NOTE } else { icons::SEARCH }, th.dim, RECT { left: left + p(6), right: left + p(36), ..f });
+        }
+    }
+
+    /// The menu at the left of the Settings page.
+    fn draw_sections(&self, dc: HDC) {
+        let (th, p, names, open) = (self.theme, |v| self.px(v), self.names_sections(), self.open_section());
+        let area = self.content();
+        if names {
+            let title = RECT { left: area.left + p(24), right: area.left + self.menu_width(), top: area.top + p(26), bottom: area.top + p(64) };
+            self.label(dc, Kind::Settings.name(), self.big, th.text, title, DT_LEFT);
+        }
+        for (part, r) in self.parts() {
+            let Part::Section(i) = part else { continue };
+            let chosen = open == Some(i);
+            if chosen || self.hover == Some(part) {
+                fill_round(dc, r, p(8), if chosen { th.control } else { th.hover });
+            }
+            if chosen {
+                // a line too, and not the colour alone
+                fill_round(dc, RECT { left: r.left, right: r.left + p(3), top: r.top + p(8), bottom: r.bottom - p(8) }, p(1), th.accent_text);
+            }
+            if self.focus == Some(part) {
+                ring(dc, r, p(8), p(2), th.accent_text);
+            }
+            self.icon(dc, SECTION_ICONS[i], if chosen { th.accent_text } else { th.dim }, if names { RECT { left: r.left + p(10), right: r.left + p(34), ..r } } else { r });
+            if names {
+                self.label(dc, SECTIONS[i], self.font, th.text, RECT { left: r.left + p(44), right: r.right - p(6), ..r }, DT_LEFT);
+            }
         }
     }
 
@@ -872,10 +914,7 @@ impl App {
                     None => self.label(dc, c.encode_utf8(&mut [0; 4]), self.font, th.text, b, DT_CENTER),
                 },
                 Badge::Icon(i) => self.icon(dc, *i, th.text, b),
-                Badge::Extension(id) => match self.extension_face(id, p(18)) {
-                    Some(face) => self.draw_face(dc, face, b.left + p(5), b.top + p(5)),
-                    None => self.icon(dc, icons::PUZZLE, th.text, b),
-                },
+                Badge::Extension(id) => self.draw_extension(dc, id, th.text, b),
             }
             left += p(40);
         }
@@ -897,7 +936,10 @@ impl App {
             fill_round(dc, RECT { left: k, top: y + edge, right: k + h - 2 * edge, bottom: y + h - edge }, h / 2, if on { th.card } else { th.dim });
             right -= p(56);
         }
-        if row.pill {
+        if row.pill && row.right.is_empty() {
+            self.icon(dc, icons::NEXT, th.dim, RECT { left: right - p(26), right, ..r });
+            right -= p(34);
+        } else if row.pill {
             let menu = row.opens_menu();
             let b = RECT { left: right - self.text_width(&row.right) - p(if menu { PILL + 22 } else { PILL }), top: (r.top + r.bottom - t(30)) / 2, right, bottom: (r.top + r.bottom + t(30)) / 2 };
             fill_round(dc, b, p(6), th.control);
@@ -906,9 +948,6 @@ impl App {
                 self.icon(dc, icons::DOWN, th.text, RECT { left: right - p(26), right: right - p(10), ..b });
             }
             right = b.left - p(12);
-        } else if let Act::Fold(_) = row.act {
-            self.icon(dc, if row.right.is_empty() { icons::DOWN } else { icons::CLOSE }, th.dim, RECT { left: right - p(26), right, ..r });
-            right -= p(34);
         } else if !row.right.is_empty() {
             let w = self.text_width(&row.right).min((right - left) / 2);
             self.label(dc, &row.right, self.font, th.dim, RECT { left: right - w - p(8), right: right - p(4), ..r }, DT_RIGHT);
@@ -930,6 +969,9 @@ impl App {
         }
     }
 }
+
+/// In the order of `SECTIONS`.
+const SECTION_ICONS: [Icon; SECTIONS.len()] = [icons::HOME, icons::SUN, icons::NEW_TAB, icons::TABS, icons::SHIELD, icons::LOCK, icons::SEARCH, icons::PERSON, icons::PUZZLE, icons::DOWNLOAD, icons::CHIP, icons::WRENCH, icons::INFO];
 
 fn bar_name(b: &Entry) -> &str {
     layout::bar_name(b)

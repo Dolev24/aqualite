@@ -1,12 +1,10 @@
 //! "Theme and colours" on the Settings page: what can be chosen is shown as it looks, not as a list of names.
 //! Each picture is a row of the list box, so the keyboard and screen readers work as everywhere.
 use super::{draw::{fill, fill_round, ring, with_corners}, pages::{matches, Act, Badge, Gone, Row}, *};
-use crate::settings::{Settings, CORNERS, OPACITIES};
+use crate::settings::{Group, Settings, CORNERS, OPACITIES};
 
 /// The themes the user saved: a name, and what `write_look` makes of it.
 const FILE: &str = "themes.txt";
-/// What `unfolded` calls the cursors after the first ones.
-const CURSORS: &str = "cursors";
 /// The settings that belong to a theme, next to the four colours.
 const PARTS: [Setting; 4] = [Setting::Theme, Setting::Accent, Setting::Opacity, Setting::Corners];
 
@@ -85,17 +83,25 @@ fn nearest(x: i32, from: i32, to: i32) -> usize {
     (0..OPACITIES.len()).min_by_key(|i| ((OPACITIES[*i] as f32 - percent).abs() * 100.) as i32).unwrap_or(0)
 }
 
+/// Whether this setting is one that is looked for.
+fn fits(w: &[String], s: Setting) -> bool {
+    matches(w, &format!("{} {}", s.info().name, s.info().group.place()), &format!("{} {}", s.info().note, s.info().also))
+}
+
+fn picture(art: Art, title: &str, kind: &str, on: Option<bool>, act: Act) -> Row {
+    Row { art: Some(art), tile: true, on, ..Row::new(title, kind, act) }
+}
+
 impl App {
     /// The rows that fit what is looked for.
     pub(super) fn look_rows(&self, w: &[String]) -> Vec<Row> {
-        let fits = |s: Setting| matches(w, &format!("{} {}", s.info().name, s.info().group), &format!("{} {}", s.info().note, s.info().also));
-        let row = |art, title: &str, kind: &str, on: Option<bool>, act| Row { art: Some(art), tile: true, on, ..Row::new(title, kind, act) };
+        let (fits, row, place) = (|s| fits(w, s), picture, Group::Theme.place());
         let (mut out, saved, now) = (vec![], self.store.read(FILE), self.look_text());
         let own = self.has_colours();
         // a saved one says it, and not also the theme it was made from
         let plain = !saved.iter().any(|e| e.title == now);
         if fits(Setting::Theme) {
-            out.push(Row::head(Setting::Theme.info().group));
+            out.push(Row::head(Group::Theme.heading()));
             let now = self.setting(Setting::Theme);
             out.extend(Setting::Theme.choices().into_iter().map(|(v, name)| row(Art::Theme(Some(v)), if v == AS_WINDOWS { "Like Windows" } else { &name }, "Theme", Some(plain && !own && v == now), Act::Set(Setting::Theme, v))));
             out.push(row(Art::Theme(None), "Your own", "Theme", Some(plain && own), Act::Do(Action::SetColour(Colour::Back))));
@@ -118,12 +124,12 @@ impl App {
         }
         let mut more = vec![];
         for (c, name, also) in [(Colour::Back, "Background", "toolbar menus pages dark light"), (Colour::Tabs, "Behind the tabs", "tab strip title bar frame"), (Colour::Text, "Text", "letters font")] {
-            if matches(w, &format!("{} {}", c.name(), Setting::Theme.info().group), &format!("{also} own change")) {
+            if matches(w, &format!("{} {place}", c.name()), &format!("{also} own change")) {
                 let text = self.store.text(c.key());
                 more.push(row(Art::Colour(c, 3 + own as i32), name, if text.is_empty() { "From the theme" } else { text }, None, Act::Do(Action::SetColour(c))));
             }
         }
-        if own && matches(w, "Reset colours Theme and colours", "takes your own colours away defaults undo theme") {
+        if own && matches(w, &format!("Reset colours {place}"), "takes your own colours away defaults undo theme") {
             more.push(row(Art::Reset, "Reset colours", "Back to the theme", None, Act::Do(Action::OwnLook)));
         }
         if fits(Setting::Opacity) {
@@ -134,22 +140,27 @@ impl App {
             let now = self.setting(Setting::Corners);
             more.extend(["Round corners", "Slightly round", "Square corners"].into_iter().enumerate().map(|(v, name)| row(Art::Corners(v), name, "Corners", Some(v == now), Act::Set(Setting::Corners, v))));
         }
-        if matches(w, "Save this look", "theme and colours your own name keep") {
+        if matches(w, &format!("Save this look {place}"), "your own name keep") {
             more.push(row(Art::Save, "Save this look", "As a theme with a name: its colours, opacity and corners", None, Act::Do(Action::SaveLook)));
         }
         if !more.is_empty() {
-            out.push(Row::head(if out.is_empty() { Setting::Theme.info().group } else { "Make it your own" }));
+            out.push(Row::head(if out.is_empty() { Group::Theme.heading() } else { "Make it your own" }));
             out.extend(more);
         }
+        out
+    }
+
+    pub(super) fn cursor_rows(&self, w: &[String]) -> Vec<Row> {
+        let (mut out, fits, row) = (vec![], |s| fits(w, s), picture);
         if fits(Setting::Cursor) {
-            out.push(Row::head("Mouse cursor"));
+            out.push(Row::head(Group::Cursor.heading()));
             let now = self.setting(Setting::Cursor);
-            let (first, open) = (crate::cursor::HEADS[0].0, self.unfolded.contains(&CURSORS));
+            let (first, open) = (crate::cursor::HEADS[0].0, self.more_cursors);
             for (v, name) in Setting::Cursor.choices() {
                 if v == first && w.is_empty() {
                     let chosen = if now >= first { format!("Now: {}", Setting::Cursor.choices()[now].1) } else { "Apple style, premium, fun, neon and modern".into() };
                     let title = if open { "Fewer cursors" } else { "More cursors" };
-                    out.push(Row { right: if open { "open".into() } else { String::new() }, ..row(Art::MoreCursors, title, &chosen, None, Act::Fold(CURSORS)) });
+                    out.push(Row { right: if open { "open".into() } else { String::new() }, ..row(Art::MoreCursors, title, &chosen, None, Act::MoreCursors) });
                     if !open {
                         break;
                     }
