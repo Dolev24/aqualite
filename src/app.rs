@@ -917,7 +917,9 @@ impl App {
             downloads: self.store.text("downloads").into(), engine: self.store.engine().0.into(),
         });
         if self.applied.replace(version) != version {
-            self.tabs.iter().filter_map(Tab::page).for_each(Page::apply);
+            // the one the user looks at first: tabs can share a process, and then each waits for those before it
+            let (seen, rest): (Vec<_>, Vec<_>) = self.tabs.iter().partition(|t| self.in_view(t.id));
+            seen.into_iter().chain(rest).filter_map(Tab::page).for_each(Page::apply);
             if let Some(p) = self.scout.as_ref().and_then(ahead::Scout::page) {
                 p.apply();
             }

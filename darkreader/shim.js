@@ -36,6 +36,7 @@ Object.defineProperty(window, slot, {value: (a) => {
     } else if (a.off || a.d == script) {
         next = null;
         last = a.theme ? a : null;
+        window[Symbol.for(SLOT + '-base')]?.(); // the plain colours from `dark.rs`: they aren't the page's, and no picture is drawn before ours are there
         show(a);
     }
 }});

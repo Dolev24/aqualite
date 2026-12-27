@@ -634,6 +634,25 @@ fn script() -> String {
     format!("(()=>{{const run={};run({},{},{})}})()", ENGINE.split_once('\n').map_or("", |e| e.1).trim(), Value::from(KEY.as_str()), Value::from(slot()), with(|p| p.all["theme"]["mode"] == 1))
 }
 
+/// Plain dark colours, for the time that the engine needs to work out the right ones: half a second on a large page.
+/// The engine takes them away when it has its own.
+const BASE: &str = "((k,css)=>{if(window[k]||!document.adoptedStyleSheets)return;const s=new CSSStyleSheet;s.replaceSync(css);document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];
+Object.defineProperty(window,k,{configurable:true,value(){delete window[k];document.adoptedStyleSheets=[...document.adoptedStyleSheets].filter(x=>x!=s)}})})";
+
+/// The engine for a page that is open already: dark in the next picture, and the engine starts behind that one.
+/// What the page could get hold of by a `requestAnimationFrame` of its own is only `once`, which has no `KEY` in it.
+fn at_once(url: &str, engine: &str) -> String {
+    let base = with(|p| {
+        let t = p.theme(url);
+        let color = |k: &str| t[k].as_str().filter(|c| c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())).map(String::from);
+        let (back, text) = (color("darkSchemeBackgroundColor")?, color("darkSchemeTextColor")?);
+        (t["mode"] == 1 && t["engine"] == "dynamicTheme").then(|| format!("html,body,body :not(iframe){{background-color:{back}!important;border-color:#776e62!important;color:{text}!important}}"))
+    });
+    let Some(css) = base else { return engine.into() };
+    format!("(()=>{{const k=Symbol.for('{slot}-base'),go=()=>{{{engine};if(!window[Symbol.for('{slot}')])window[k]?.()}};if(document.hidden)return go();{BASE}(k,{css});\
+        let done;const once=()=>{{if(!done)done=1,go()}};requestAnimationFrame(()=>setTimeout(once));setTimeout(once,100)}})()", slot = slot(), css = Value::from(css))
+}
+
 fn probe_script() -> String {
     DARK_PROBE.replace("KEY", &Value::from(KEY.as_str()).to_string()).replace("SLOT", &Value::from(slot()).to_string())
 }
@@ -744,8 +763,8 @@ impl Page {
             } else {
                 let js = script();
                 if !url.is_empty() && !is_closed(&url) {
-                    let again = format!("window[Symbol.for('{}')]?.()", slot());
-                    self.run_everywhere(&HSTRING::from(if prev_mode == 1 { &again } else { &js }), || None);
+                    let js = if prev_mode == 1 { format!("window[Symbol.for('{}')]?.()", slot()) } else { at_once(&url, &js) };
+                    self.run_everywhere(&HSTRING::from(js), || None);
                 }
                 self.keep_script(&d.script, js);
             }
@@ -953,6 +972,22 @@ fn read(wv: ICoreWebView2, stream: String, mut have: Vec<u8>, done: Box<dyn FnOn
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn dark_at_once() {
+        let theme = |k: &str, v: Value| with(|p| p.all["theme"][k] = v);
+        let js = at_once("https://a.com/", "ENGINE");
+        assert!(js.contains("background-color:#181a1b!important") && js.contains("ENGINE;if(!window"), "{js}");
+        // nothing but a colour gets into the page's styles
+        theme("darkSchemeBackgroundColor", "red}*{x:y".into());
+        assert_eq!(at_once("https://a.com/", "ENGINE"), "ENGINE");
+        theme("darkSchemeBackgroundColor", "#181a1b".into());
+        for (k, other, usual) in [("mode", 0.into(), 1.into()), ("engine", Value::from("cssFilter"), Value::from("dynamicTheme"))] {
+            theme(k, other);
+            assert_eq!(at_once("https://a.com/", "ENGINE"), "ENGINE", "{k}");
+            theme(k, usual);
+        }
+    }
 
     #[test]
     fn a_file_that_cannot_be_read() {

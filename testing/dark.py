@@ -1,6 +1,6 @@
-"""python dark.py path\\to\\aqualite.exe [memory | sites]   Checks dark mode on small pages of its own, measures its memory,
+"""python dark.py path\\to\\aqualite.exe [memory | sites | click]   Checks dark mode on small pages of its own, measures its memory,
 or takes pictures of real websites."""
-import atexit, base64, hashlib, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.request
+import atexit, base64, hashlib, http.server, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 out = tempfile.mkdtemp(prefix='aqualite-dark-')  # each run its own, and its own ports: two at once broke each other
 os.environ.update(AQUALITE_DATA=out, AQUALITE_EXE=sys.argv[1], AQUALITE_THEME='light')
 from window import *
@@ -23,6 +23,13 @@ PAGES = {
         <img style="position:absolute;left:300px;top:0" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'><rect x='20' width='160' height='100' fill='rgb(17,17,17)'/></svg>">
         <svg id=in style="position:absolute;left:600px;top:0" width=30 height=30><rect width=30 height=30 fill="#111"/></svg>""".replace('#111', 'rgb(17,17,17)'),
 }
+# notes when the colour behind a row changes, in every picture that is drawn. Its rules (CSP) forbid styles from outside
+RULES = "script-src 'nonce-n'; style-src 'nonce-n'; require-trusted-types-for 'script'"
+LARGE = '<style nonce=n>body,.r{background:#fff;color:#111}' + ''.join(f'.c{i} .k{i % 97},.c{i}:hover{{color:#{i * 4099 % 0xffffff:06x};background:#f{i % 10}f}}' for i in range(4000)) + '''</style><body><script nonce=n>
+for (let i = 0; i < 3000; i++) { const d = document.createElement('div'), e = document.createElement('span'); d.className = 'r c' + i; e.className = 'k' + i % 97; e.textContent = 'row ' + i; d.append(e); document.body.append(d); }
+window.S = []; let was;
+(function look() { const c = getComputedStyle(document.querySelector('.r')).backgroundColor; if (c != was) S.push([Date.now(), was = c]); requestAnimationFrame(look); })()</script>'''
+PAGES.update({f'/large{i}': LARGE for i in range(4)})
 # its id comes from the key
 KEY = base64.b64encode(b'A key that belongs to nobody, only for the test extension of Aqualite' * 4).decode()
 ID = ''.join(chr(97 + int(c, 16)) for c in hashlib.sha256(base64.b64decode(KEY)).hexdigest()[:32])
@@ -32,6 +39,8 @@ class Pages(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.send_header('content-type', 'text/html')
+        if self.path.startswith('/large'):
+            self.send_header('content-security-policy', RULES)
         self.end_headers()
         self.wfile.write(('<title>t</title>' + PAGES.get(self.path, '')).encode())
 
@@ -336,6 +345,38 @@ def wait(until, secs=10):
         time.sleep(.05)
 
 
+def at_once():
+    """A large page is dark at once, not when the engine has gone through all its styles. Tabs before it don't hold it up."""
+    settings(restore=0, https=0, bar=0)
+    p = start(A + 'large0')
+    for i in 1, 2, 3:
+        loaded(A + f'large{i - 1}')
+        launch(A + f'large{i}')
+    loaded(A + 'large3')
+    page, took = A + 'large3', []
+    seen = lambda: json.loads(json.loads(js(page, 'JSON.stringify(S)')))
+    for _ in range(3):
+        n, edit = len(seen()), children(name='Edit')[0]
+        for msg in (0x201, 0x202):
+            u.PostMessageW(edit, msg, 0, 0x50005)
+        time.sleep(.2)
+        u.SendMessageW(edit, 0xB1, 0, -1)
+        for c in '> Turn dark mode on or off':
+            u.PostMessageW(edit, 0x102, ord(c), 0)
+        rest()
+        at = time.time() * 1000
+        key(13, edit)
+        time.sleep(2)
+        new = seen()[n:]
+        took.append(round(new[0][0] - at) if new else 9999)
+        check('a large page is dark, and light never came back meanwhile', new and all(sum(map(int, re.findall(r'\d+', c)[:3])) < 150 for _, c in new), new)
+        check('the plain colours of the first moment are gone', js(page, "Object.getOwnPropertySymbols(window).some(s=>s.description.endsWith('-base'))") == 'false')
+        say('Turn dark mode on or off')
+        time.sleep(1)
+    check('that takes no longer than 150 ms', sorted(took)[1] <= 150, took)
+    stop(p)
+
+
 def extensions():
     """Their pop-ups keep their own colours."""
     settings(restore=0, https=0, bar=0, darken=1)
@@ -431,9 +472,11 @@ elif 'sites' in sys.argv:
     sites()
 else:
     threading.Thread(target=http.server.ThreadingHTTPServer(('127.0.0.1', SITE), Pages).serve_forever, daemon=True).start()
-    lighting()
-    looks()
-    extensions()
-    sleeps()
+    if 'click' not in sys.argv:
+        lighting()
+        looks()
+        extensions()
+        sleeps()
+    at_once()
     print('pictures in', out)
     sys.exit(f'{len(bad)} went wrong' if bad else 0)
