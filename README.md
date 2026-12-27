@@ -43,7 +43,7 @@ about 10 MB. Pages are drawn by WebView2, the Chromium engine that comes with Wi
   loud the browser is right now. "All tabs" below it lists the tabs of every window, each with its own slider, and those
   that play sound first. A tab that plays sound has a speaker too; click it to mute the tab.
 - **Bookmarks** with folders, a Read later list, notes, downloads, and one page to search open tabs, closed tabs and
-  history. Import from Chrome, Brave, Edge or a file, and export to a file.
+  history. Drag one from the bar between two tabs to open it there, or onto a tab to open it in that tab. Import from Chrome, Brave, Edge or a file, and export to a file.
 - **Privacy:** secure addresses first, tracking codes cut from links, permissions for each site, clear data by kind and time
   or at every exit, a warning when a page puts a command on the clipboard, and private windows that keep no history or
   cookies and run no extensions.
@@ -61,7 +61,8 @@ every feature of Chrome, Edge, Firefox, Brave and Opera whether it is here, and 
 Open an extension's page in the Chrome Web Store and click "Add to Aqualite", the button that says "Add to
 Chrome" in Chrome. Aqualite shows what the extension may do and asks before adding it. Themes can't be added.
 The puzzle piece in the toolbar opens an extension's pop-up and adds one from a folder. The extensions page switches them
-off and on, and removes them.
+off and on, and removes them. Both show each extension's own icon, or a puzzle piece when it has none that can be drawn
+(SVG can't).
 
 WebView2 runs the extensions but offers less than Chrome does:
 

@@ -456,13 +456,13 @@ pub fn create_env(dir: &std::path::Path, how: Engine) -> Result<()> {
     let options = CoreWebView2EnvironmentOptions::default();
     unsafe {
         options.set_are_browser_extensions_enabled(how.extensions);
-        // Low-RAM engine flags: compact V8 heaps, shared same-site renderers (cross-site isolation stays on),
+        // Never --process-per-site: a new tab then waits for every busy tab of the same site.
+        // Low-RAM engine flags: compact V8 heaps,
         // aggressive background timer throttling, PartitionAlloc reclamation, and unused Chromium services off.
         // Back-Forward Cache stays on (one entry per tab) with WebView2's inactive eviction disabled.
         let mut more = concat!(
             "--enable-low-end-device-mode",
             " --js-flags=--optimize-for-size,--max-semi-space-size=2",
-            " --process-per-site",
             // the engine's own updates stay on: they bring the lists of revoked certificates and trackers, and what protected video needs
             " --disable-sync --disable-domain-reliability --disable-default-apps --disable-crash-reporter --disable-breakpad",
             " --enable-features=BackForwardCache,BackForwardCacheSize:cache_size/1/foreground_cache_size/1,",
@@ -795,6 +795,9 @@ impl Page {
                 OWN_AGENT.get_or_init(|| text(|p| s.UserAgent(p)));
             }
             let dark = self.dark.clone();
+            // stopped here to go on at another address, so it hasn't ended
+            let turned = Rc::new(Cell::new(false));
+            let turns = turned.clone();
             wv.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |wv, args| {
                 let (Some(wv), Some(a)) = (wv, args) else { return Ok(()) };
                 let url = text(|p| a.Uri(p));
@@ -803,6 +806,7 @@ impl Page {
                 a.RequestHeaders()?.Contains(w!("Content-Type"), &mut posts)?;
                 if let Some(to) = option(|o| better(&url, o)).filter(|_| !is_panel(id) && !posts.as_bool()) {
                     a.SetCancel(true)?;
+                    turns.set(true);
                     push(Ev::Instead(id, url, to));
                     return Ok(());
                 }
@@ -817,6 +821,7 @@ impl Page {
                 wv.Settings()?.SetIsScriptEnabled(!sites::with(|s| s.has(&url, sites::NO_SCRIPTS)))?;
                 if !is_panel(id) && set_agent(&wv, &url) && !posts.as_bool() {
                     a.SetCancel(true)?;
+                    turns.set(true);
                     dark.prepare(&wv, &url);
                     shield::open(&wv, &url);
                     return Ok(());
@@ -855,7 +860,9 @@ impl Page {
                     let _ = a.WebErrorStatus(&mut why);
                     let _ = a.cast::<ICoreWebView2NavigationCompletedEventArgs2>().and_then(|a| a.HttpStatusCode(&mut code));
                 }
-                push(Ev::Loading(id, false));
+                if !turned.take() {
+                    push(Ev::Loading(id, false));
+                }
                 // an address that turned into a download or never answered must not stay above the old page
                 if let Some(wv) = wv {
                     let url = text(|p| wv.Source(p));

@@ -421,7 +421,7 @@ impl App {
             let color = if row.off { th.off } else { th.text };
             let side = RECT { left: r.left + p(16), right: r.left + p(36), ..r };
             if !row.picture.is_invalid() {
-                self.draw_picture(dc, row.picture, side);
+                self.draw_picture(dc, row.picture, side, if row.off { 110 } else { 255 });
             } else if row.ticked {
                 self.icon(dc, icons::CHECK, th.accent_text, side);
             } else if let Some(i) = row.icon {
@@ -513,15 +513,15 @@ impl App {
         }
     }
 
-    /// One of `menu_picture`, in the middle of `r`.
-    pub(super) fn draw_picture(&self, dc: HDC, picture: HBITMAP, r: RECT) {
+    /// One of `menu_picture`, in the middle of `r`. `strong`: 255 is not see-through at all.
+    pub(super) fn draw_picture(&self, dc: HDC, picture: HBITMAP, r: RECT, strong: u8) {
         let mut b = BITMAP::default();
         unsafe {
             GetObjectW(picture.into(), size_of::<BITMAP>() as i32, Some(&mut b as *mut _ as *mut c_void));
             let from = CreateCompatibleDC(Some(dc));
             let old = SelectObject(from, picture.into());
             let (w, h) = (b.bmWidth, b.bmHeight);
-            let _ = AlphaBlend(dc, (r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2, w, h, from, 0, 0, w, h, BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() });
+            let _ = AlphaBlend(dc, (r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2, w, h, from, 0, 0, w, h, BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: strong, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() });
             SelectObject(from, old);
             let _ = DeleteDC(from);
         }

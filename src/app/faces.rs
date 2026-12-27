@@ -1,6 +1,6 @@
 //! Pictures from files: the small ones of sites, kept so that bookmarks and tiles can show them, and the one
 //! behind the home page.
-use super::*;
+use super::{icons::Icon, *};
 use crate::settings::PICTURES;
 use std::{cell::RefCell, collections::{HashMap, HashSet}, path::Path};
 use windows::Win32::Graphics::GdiPlus::{
@@ -56,10 +56,15 @@ fn picture_link(html: &str, base: &str) -> Option<String> {
     best.map(|b| b.1)
 }
 
+/// Whether these are the bytes of a kind of picture that is drawn here. GDI+ would read others too, such as drawings made of commands.
+fn is_picture(b: &[u8]) -> bool {
+    [&b"\x89PNG"[..], b"\0\0\x01\0", b"GIF8", b"\xff\xd8"].iter().any(|k| b.starts_with(k))
+}
+
 /// Slow. Empty when the site has none.
 fn find_picture(name: &str) -> Vec<u8> {
     let base = format!("https://{name}");
-    let good = |b: &Vec<u8>| (50..200_000).contains(&b.len()) && [&b"\x89PNG"[..], b"\0\0\x01\0", b"GIF8", b"\xff\xd8"].iter().any(|k| b.starts_with(k));
+    let good = |b: &Vec<u8>| (50..200_000).contains(&b.len()) && is_picture(b);
     let named = crate::update::fetch(&base, 10).and_then(|h| picture_link(&String::from_utf8_lossy(&h), &base));
     named.and_then(|u| crate::update::fetch(&u, 10)).filter(good).or_else(|| crate::update::fetch(&format!("{base}/favicon.ico"), 10).filter(good)).unwrap_or_default()
 }
@@ -89,14 +94,23 @@ fn read(png: &[u8], size: i32, on_dark: bool) -> Face {
     Face { icon: web::icon_of(png, size, dark && on_dark), size, wide }
 }
 
-/// The file of this site is another one now.
-fn forget(name: &str) {
-    FACES.with_borrow_mut(|all| all.retain(|(site, ..), face| {
-        if site == name {
+/// The files of these are others now.
+fn forget(which: impl Fn(&str) -> bool) {
+    FACES.with_borrow_mut(|all| all.retain(|(name, ..), face| {
+        let gone = which(name);
+        if gone {
             let _ = unsafe { DestroyIcon(face.icon) };
         }
-        site != name
+        !gone
     }));
+}
+
+/// In front of the id of an extension in `FACES`: no site has a colon in its name.
+const EXT: &str = "ext:";
+
+/// For every list of extensions that is made: one may have been added, updated or removed, also by another window.
+pub(super) fn forget_extensions() {
+    forget(|name| name.starts_with(EXT));
 }
 
 impl App {
@@ -104,10 +118,9 @@ impl App {
         let _ = unsafe { DrawIconEx(dc, left, top, icon, size, size, 0, None, DI_NORMAL) };
     }
 
-    /// The picture of a bookmark in a menu, or of a folder without `url`. Whoever shows it deletes it.
-    pub(super) fn menu_picture(&self, url: Option<&str>) -> HBITMAP {
+    /// A picture of 16 pixels for a menu, or `icon` when there is none. Whoever shows it deletes it.
+    pub(super) fn menu_picture(&self, face: Option<Face>, icon: Icon) -> HBITMAP {
         let size = self.px(16);
-        let face = url.and_then(|u| self.face_or_ask(u, size));
         let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: size, biHeight: -size, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
         unsafe {
             let mut bits = std::ptr::null_mut();
@@ -117,7 +130,7 @@ impl App {
             if let Some(face) = face {
                 self.draw_face(dc, face, 0, 0);
             } else {
-                self.icon(dc, if url.is_some() { icons::FILE } else { icons::FOLDER }, 0xffffff, RECT { left: 0, top: 0, right: size, bottom: size });
+                self.icon(dc, icon, 0xffffff, RECT { left: 0, top: 0, right: size, bottom: size });
                 let _ = GdiFlush();
                 // white on black says how much each pixel is covered: the same in the right colour, on nothing
                 for px in std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize) {
@@ -145,7 +158,16 @@ impl App {
         (!face.icon.is_invalid()).then_some(face)
     }
 
-    /// The same for something the user chose to have in sight. When there is no picture yet, or one
+    /// The icon of an extension, from its own files.
+    pub(super) fn extension_face(&self, id: &str, size: i32) -> Option<Face> {
+        let face = FACES.with_borrow_mut(|all| *all.entry((format!("{EXT}{id}"), size, self.theme.dark)).or_insert_with(|| {
+            let e = self.store.extensions.iter().find(|e| e.id == id);
+            e.and_then(|e| ext::icons(&e.dir, size as u32).filter(|f| is_picture(f)).map(|f| read(&f, size, self.theme.dark)).find(|f| !f.icon.is_invalid())).unwrap_or_default()
+        }));
+        (!face.icon.is_invalid()).then_some(face)
+    }
+
+    /// The same as `face` for something the user chose to have in sight. When there is no picture yet, or one
     /// that is too small for a tile, the site is asked for it.
     pub(super) fn face_or_ask(&self, url: &str, size: i32) -> Option<Face> {
         let found = self.face(pages::short(url), size);
@@ -185,7 +207,7 @@ impl App {
             }
             if new > old || old == 0 {
                 let _ = std::fs::write(&file, &png); // an empty one: the same
-                forget(name);
+                forget(|n| n == name);
                 self.repaint();
             }
         }
@@ -203,7 +225,7 @@ impl App {
         }
         let _ = std::fs::create_dir_all(self.store.path("icons"));
         if std::fs::write(&file, png).is_ok() {
-            forget(name);
+            forget(|n| n == name);
             self.repaint();
         }
     }

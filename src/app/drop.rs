@@ -1,4 +1,4 @@
-//! Dropping links, files and text on the window, and dragging the page out by the icon at the left of its address.
+//! Dropping links, files, text and bookmarks on the window, and dragging the page out by the icon at the left of its address.
 use super::*;
 use crate::{frames, store::Mark};
 use windows::Win32::{
@@ -24,8 +24,10 @@ pub enum Thing {
 /// Where something can be let go.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Place {
-    /// Before this tab.
-    Tab(usize),
+    /// Before this tab, and in this group unless that is 0.
+    Tab(usize, u32),
+    /// In the page of this tab.
+    Into(usize),
     Address,
     /// Before this bookmark or folder, or behind the last one.
     Mark(Option<Part>),
@@ -317,26 +319,64 @@ impl App {
         if self.bare || self.gone || !self.bars() {
             return None;
         }
-        let (p, half) = (self.here(at), self.px(1));
+        let p = self.here(at);
         let inside = |r: &RECT| unsafe { PtInRect(r, p) }.as_bool();
-        let parts = self.parts();
         if inside(&self.strip_area()) {
-            let to = self.slot_at(at);
-            let tab = |i: usize| parts.iter().find(|x| x.0 == Part::Tab(i)).map(|x| x.1);
-            // before the tab there, or behind the last one
-            let (r, end) = tab(to).map(|r| (r, false)).or(to.checked_sub(1).and_then(tab).map(|r| (r, true)))?;
-            let mark = if self.on(Setting::Side) {
-                let y = if end { r.bottom } else { r.top };
-                (RECT { top: y - half, bottom: y + half, ..r }, false)
-            } else {
-                (upright(if end { r.right } else { r.left }.max(half), half, &r), false)
-            };
-            return Some((Place::Tab(to), mark));
+            return self.strip_landing(p, false);
         }
         if let Some(r) = self.rect_of(Part::Address).filter(inside) {
             return Some((Place::Address, (r, true)));
         }
         self.mark_landing(p, true)
+    }
+
+    /// The same for a place among the tabs. `into`: the middle of a tab stands for its page.
+    fn strip_landing(&self, p: POINT, into: bool) -> Option<(Place, (RECT, bool))> {
+        let (area, side, half) = (self.strip_area(), self.on(Setting::Side), self.px(1));
+        let inside = |r: &RECT| unsafe { PtInRect(r, p) }.as_bool();
+        if !self.bars() || !inside(&area) {
+            return None;
+        }
+        let parts = self.parts();
+        if into {
+            // tabs react up to the edge of the screen
+            let middle = |r: &RECT| {
+                let (x, y) = ((r.right - r.left) / 4, (r.bottom - r.top) / 4);
+                if side { RECT { top: r.top + y, bottom: r.bottom - y, ..*r } } else { RECT { left: r.left + x, right: r.right - x, top: area.top, ..*r } }
+            };
+            if let Some((i, r)) = parts.iter().find_map(|(part, r)| if let Part::Tab(i) = *part { Some((i, *r)) } else { None }.filter(|_| inside(&middle(r)))) {
+                return Some((Place::Into(i), (r, true)));
+            }
+        }
+        let line = |r: RECT, end: bool| if side {
+            let y = if end { r.bottom } else { r.top };
+            (RECT { top: y - half, bottom: y + half, ..r }, false)
+        } else {
+            (upright(if end { r.right } else { r.left }.max(half), half, &r), false)
+        };
+        let past = |r: &RECT| if side { p.y >= r.bottom } else { p.x >= r.right };
+        // behind the name of a folded group, its tabs come first
+        if let Some((Part::Group(g), r)) = parts.iter().rfind(|x| matches!(x.0, Part::Tab(_) | Part::Group(_))) && past(r) && let Some(last) = self.tabs.iter().rposition(|t| t.group == *g) {
+            return Some((Place::Tab(last + 1, 0), line(*r, true)));
+        }
+        let to = self.slot_at(p);
+        let at = |part: Part| parts.iter().find(|x| x.0 == part).map(|x| x.1);
+        // the first tab of a group: the name before it decides whether this is in the group
+        if let Some(t) = self.tabs.get(to).filter(|t| t.group != 0 && to.checked_sub(1).is_none_or(|i| self.tabs[i].group != t.group)) && let Some(name) = at(Part::Group(t.group)) {
+            return Some(if past(&name) { (Place::Tab(to, t.group), line(at(Part::Tab(to))?, false)) } else { (Place::Tab(to, 0), line(name, false)) });
+        }
+        // before the tab there, or behind the last one
+        let mark = at(Part::Tab(to)).map(|r| line(r, false)).or(to.checked_sub(1).and_then(|i| at(Part::Tab(i))).map(|r| line(r, true)))?;
+        Some((Place::Tab(to, 0), mark))
+    }
+
+    /// The same for something of the bookmarks bar.
+    fn held_landing(&self, held: &Held) -> Option<(Place, (RECT, bool))> {
+        match &held.what {
+            // a script works on the page in front, so it has no place among the tabs, and neither has a whole folder
+            Mark::Page(url) if !url.to_ascii_lowercase().starts_with("javascript:") => self.strip_landing(held.at, true),
+            _ => None,
+        }.or_else(|| self.mark_landing(held.at, matches!(held.what, Mark::Page(_))))
     }
 
     /// The same for a place in the bookmarks bar. `folders`: it can go into one.
@@ -413,7 +453,7 @@ impl App {
         let was_moved = held.moved;
         held.moved |= far(held.from, p);
         if held.moved {
-            let (folders, new) = (matches!(held.what, Mark::Page(_)), held.ghost.is_none().then_some((held.part, held.from)));
+            let new = held.ghost.is_none().then_some((held.part, held.from));
             if !was_moved {
                 self.drop_ahead();
             }
@@ -428,14 +468,14 @@ impl App {
                 let _ = unsafe { ClientToScreen(self.hwnd, &mut at) };
                 let _ = unsafe { SetWindowPos(g.hwnd, None, at.x + g.by.x, at.y + g.by.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
             }
-            let to = self.mark_landing(p, folders);
+            let to = self.drop_state.held.as_ref().and_then(|h| self.held_landing(h));
             self.set_mark(to.map(|l| l.1));
         }
         true
     }
 
-    /// The button is up again. True when something of the bookmarks bar was held.
-    pub(super) fn drop_mark(&mut self) -> bool {
+    /// The button is up again, or something else took the mouse. True when something of the bookmarks bar was held.
+    pub(super) fn drop_mark(&mut self, up: bool) -> bool {
         let Some(held) = self.drop_state.held.take() else { return false };
         self.set_mark(None);
         if !held.moved {
@@ -444,8 +484,17 @@ impl App {
             }
             return true;
         }
-        let to = self.mark_landing(held.at, matches!(held.what, Mark::Page(_)));
+        let to = self.held_landing(&held).filter(|_| up);
         match (to.map(|l| l.0), &held.what) {
+            (Some(Place::Tab(to, group)), Mark::Page(url)) => {
+                let id = self.open_between(to, group, url.clone());
+                self.select_id(id);
+                return true;
+            }
+            (Some(Place::Into(i)), Mark::Page(url)) => {
+                self.open_in(i, url.clone());
+                return true;
+            }
             (Some(Place::Mark(before)), what) => {
                 let before = before.and_then(|b| self.mark_of(b));
                 self.store.place_mark(what, before.as_ref());
@@ -460,6 +509,39 @@ impl App {
         true
     }
 
+    /// A tab for `url` before tab `to`. It loads once the user looks at it.
+    fn open_between(&mut self, to: usize, group: u32, url: String) -> u32 {
+        let id = self.add_tab(to, Kind::Web, url);
+        self.settle_jar(id, 0);
+        if let Some(t) = self.tab(id).filter(|_| group != 0) {
+            t.group = group;
+        }
+        id
+    }
+
+    /// Go to tab `i`, and there to `url`, as a click on a bookmark does.
+    fn open_in(&mut self, i: usize, url: String) {
+        if self.tabs[i].is_site() && matches!(self.tabs[i].view, View::None) {
+            // asleep: its page starts with the new address, never with the old one
+            if self.jar_for(&url).is_some_and(|j| j != self.tabs[i].jar) {
+                let id = self.open_between(i + 1, 0, url);
+                return self.select_id(id);
+            }
+            let t = &mut self.tabs[i];
+            t.leave(&url);
+            (t.url, t.title, t.scroll) = (url, String::new(), 0);
+            // what was known about the old page
+            (t.insecure, t.waiting, t.live, t.original, t.offers) = (None, false, None, None, (false, false));
+            t.visited.clear();
+            let _ = unsafe { DestroyIcon(std::mem::take(&mut t.icon)) };
+            return self.select(i);
+        }
+        if i != self.active {
+            self.select(i);
+        }
+        self.open_at(url, How::Here);
+    }
+
     /// Esc: it stays where it was.
     pub(super) fn leave_mark(&mut self) {
         if self.drop_state.held.take().is_some() {
@@ -471,7 +553,7 @@ impl App {
     fn held_over(&mut self, at: POINT, held: &[Thing]) -> bool {
         let page = held.iter().any(|t| matches!(t, Thing::Page(..)));
         // words are no bookmark
-        let to = self.landing(at).filter(|l| page || !held.is_empty() && matches!(l.0, Place::Tab(_) | Place::Address));
+        let to = self.landing(at).filter(|l| page || !held.is_empty() && matches!(l.0, Place::Tab(..) | Place::Address));
         self.set_mark(to.map(|l| l.1));
         to.is_some()
     }
@@ -496,17 +578,14 @@ impl App {
                     self.open(u);
                 }
             }
-            Place::Tab(to) => {
+            Place::Tab(to, group) => {
                 // only the first loads now, the others when the user looks at them
-                let ids: Vec<u32> = held.into_iter().map(url).enumerate().map(|(i, u)| {
-                    let id = self.add_tab(to + i, Kind::Web, u);
-                    self.settle_jar(id, 0);
-                    id
-                }).collect();
+                let ids: Vec<u32> = held.into_iter().map(url).enumerate().map(|(i, u)| self.open_between(to + i, group, u)).collect();
                 if let Some(id) = ids.first() {
                     self.select_id(*id);
                 }
             }
+            Place::Into(_) => {} // only for bookmarks
             Place::Mark(_) | Place::Folder(_) => {
                 let folder = if let Place::Folder(i) = place { self.store.folders().get(i).map_or(String::new(), |f| f.to_string()) } else { String::new() };
                 let before = if let Place::Mark(Some(part)) = place { self.mark_of(part) } else { None };

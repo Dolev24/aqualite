@@ -60,6 +60,14 @@ impl App {
         self.scout.as_ref().is_some_and(|s| s.id == id) || self.tabs.iter().any(|t| t.id == id && t.ahead.is_some())
     }
 
+    /// The page in this tab, or the one that loads ahead, has something to show.
+    pub(super) fn drawn(&mut self, id: u32) {
+        let ahead = self.scout.as_ref().filter(|s| s.id == id).and_then(Scout::page);
+        if let Some(p) = ahead.or_else(|| self.tabs.iter().find(|t| t.id == id).and_then(Tab::page)) {
+            p.drawn();
+        }
+    }
+
     /// Off-screen full-size viewport where `Scout` renders so layout and paints finish before click.
     pub(super) fn scout_rect(&self) -> Option<RECT> {
         if self.minimised() {

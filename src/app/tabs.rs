@@ -649,6 +649,7 @@ impl App {
         // the address shows once the page is really there: until then its opener can write into it
         let id = self.add_from(from, String::new(), how);
         if let Some(t) = self.tab(id) {
+            t.title = host(&popup.url).trim_start_matches("www.").to_string(); // it can take a while before the page has a name
             t.jar = popup.jar; // the engine only takes a page with the same cookies as its opener
         }
         self.start_page(id, Some(popup));

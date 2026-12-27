@@ -229,8 +229,15 @@ def name_it(name):
     rest()
 
 
+def quiet():
+    """Saving a theme says nothing."""
+    said = [text(c) for c in children() if u.IsWindowVisible(C.c_void_p(c)) and 'Undo, button' in text(c)]
+    assert not said, said
+
+
 find('save this look')
 name_it('Night \u05dc\u05d9\u05dc\u05d4')
+quiet()
 LOOK = 'theme=3 accent=0 opacity=2 corners=1 owncolour=#1d2b53 owntext=#ffffff'
 assert themes() == [['Night \u05dc\u05d9\u05dc\u05d4', LOOK]], themes()
 chosen = lambda: [t for t, _ in rows(look_for('theme colours of the window')) if t.endswith('chosen')]
@@ -260,6 +267,7 @@ assert kept()['owncolour'] == '#402020', kept()
 find('save this look')
 name_it('NIGHT \u05dc\u05d9\u05dc\u05d4')
 assert len(themes()) == 1 and '#402020' in themes()[0][1], themes()
+quiet()
 find('theme colours of the window', 'Dark')
 rest()
 find('save this look')
@@ -289,6 +297,21 @@ assert [t[0] for t in themes()] == ['Day'], themes()
 u.PostMessageW(next(c for c in children() if 'Removed' in text(c)), 0xF5, 0, 0)
 rest()
 assert len(themes()) == 2, themes()
+
+# saving from the menu, and an older Undo doesn't take away what was saved after it
+now = themes()[0][1]
+menu_of('Day', 2)
+rest()
+assert themes()[1][1] != now and 'theme=0' in themes()[1][1], themes()
+quiet()
+menu_of('Night', 3)
+rest()
+find('save this look')
+name_it('Late')
+quiet()
+u.PostMessageW(next(c for c in children() if 'Removed' in text(c)), 0xF5, 0, 0)
+rest()
+assert [t[0] for t in themes()] == ['Day', 'Late'], themes()
 assert stop(p) == 0
 
 # the picture of the home page shows as much as was chosen, also right after a change, and a second window follows

@@ -434,7 +434,7 @@ pub fn between(from: HWND, b: Between) {
             tow(hwnd, at);
         }
         Between::Dock(moved, at) => {
-            let Some(place) = frames::read_at(from, |a| a.slot_at(at)).filter(|_| TOWED.get() == Some(moved) && DOCKED.with_borrow(Option::is_none)) else { return };
+            let Some(place) = frames::read_at(from, |a| a.slot_at(a.here(at))).filter(|_| TOWED.get() == Some(moved) && DOCKED.with_borrow(Option::is_none)) else { return };
             let ids = ids_in(moved);
             DOCKED.set(Some((from, ids.clone())));
             unsafe {
@@ -870,7 +870,7 @@ impl App {
             }
             return;
         }
-        if self.drop_mark() {
+        if self.drop_mark(up) {
             return;
         }
         if self.drop_state.icon.take().is_some() && self.hover == Some(Part::Site) {
@@ -939,9 +939,9 @@ impl App {
         if p.x < r.left + edge { Some(true) } else if p.x > r.right - edge { Some(false) } else { None }
     }
 
-    /// Between which tabs a point on the screen is.
-    pub(super) fn slot_at(&self, at: POINT) -> usize {
-        let (p, side) = (self.here(at), self.on(Setting::Side));
+    /// Between which tabs a point of the window is.
+    pub(super) fn slot_at(&self, p: POINT) -> usize {
+        let side = self.on(Setting::Side);
         let mut tabs: Vec<(usize, RECT)> = self.parts().into_iter().filter_map(|x| if let Part::Tab(i) = x.0 { Some((i, x.1)) } else { None }).collect();
         tabs.sort_by_key(|t| t.0);
         let before = |r: &RECT| if side { p.y < (r.top + r.bottom) / 2 } else { p.x < (r.left + r.right) / 2 };

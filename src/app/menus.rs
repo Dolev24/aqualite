@@ -477,11 +477,11 @@ impl App {
     }
 
     fn link_item(&self, b: &Entry) -> Item {
-        Pic(self.menu_picture(Some(&b.url)), Do(Ev::OpenAt(b.url.clone(), How::Here), clip_to(layout::bar_name(b), 40)).into())
+        Pic(self.menu_picture(self.face_or_ask(&b.url, self.px(16)), icons::FILE), Do(Ev::OpenAt(b.url.clone(), How::Here), clip_to(layout::bar_name(b), 40)).into())
     }
 
     fn folder_item(&self, f: &str, name: &str) -> Item {
-        Pic(self.menu_picture(None), More(clip(name), self.folder_menu(f)).into())
+        Pic(self.menu_picture(None, icons::FOLDER), More(clip(name), self.folder_menu(f)).into())
     }
 
     fn folder_menu(&self, f: &str) -> Vec<Item> {
@@ -515,8 +515,13 @@ impl App {
         if self.store.private {
             return self.act(Action::ManageExtensions);
         }
+        faces::forget_extensions();
         let mut m: Vec<Item> = self.store.extensions.iter().map(|e| {
-            if e.on && ext::page(&e.dir).is_some() { Do(Ev::OpenExtension(e.id.clone()), clip(&e.name)) } else { with(icons::PUZZLE, Off(clip(&e.name))) }
+            let item = if e.on && ext::page(&e.dir).is_some() { Do(Ev::OpenExtension(e.id.clone()), clip(&e.name)) } else { with(icons::PUZZLE, Off(clip(&e.name))) };
+            match self.extension_face(&e.id, self.px(16)) {
+                Some(face) => Pic(self.menu_picture(Some(face), icons::PUZZLE), item.into()),
+                None => item,
+            }
         }).collect();
         if !m.is_empty() {
             m.push(Line);

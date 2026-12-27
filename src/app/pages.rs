@@ -70,6 +70,8 @@ pub(super) const DROP_CROSS: i32 = 40;
 pub(super) enum Badge {
     Letter(char),
     Icon(Icon),
+    /// The icon of the extension with this id.
+    Extension(String),
 }
 
 #[derive(Clone)]
@@ -560,11 +562,12 @@ impl App {
         if self.store.private {
             return vec![Row::new("Extensions are off in private windows", "Change them in a normal window", Act::None)];
         }
+        faces::forget_extensions();
         group(&mut out, "Installed", self.store.extensions.iter().map(|e| {
             let (offer, page, version) = ext::about(&e.dir);
             let wants = offer.map_or_else(|e| e, |o| o.wants.trim().replace("- ", "").replace('\n', ". "));
             let act = if e.on && page { Act::Extension(e.id.clone()) } else { Act::None };
-            Row { on: Some(e.on), gone: Some(Gone::Extension(e.id.clone())), ..Row::new(format!("{} {version}", e.name), wants, act) }
+            Row { on: Some(e.on), gone: Some(Gone::Extension(e.id.clone())), badge: Some(Badge::Extension(e.id.clone())), ..Row::new(format!("{} {version}", e.name), wants, act) }
         }).collect());
         out.push(Row::head("Get more"));
         out.push(Row { right: "Open".into(), pill: true, ..Row::new("Chrome Web Store", "On an extension's page, click Add to Aqualite", Act::Open("https://chromewebstore.google.com/category/extensions".into())) });

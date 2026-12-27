@@ -2,7 +2,7 @@
 //! is what its background page does: it keeps the choices, in the same form, and tells each page which theme it gets and
 //! which of the many fixes are for that website. What the sliders do to pages that keep their own colours, and vibrance
 //! everywhere, needs none of that code: it is one filter over the page (`Prefs::cover`), and nothing while nothing is changed.
-use crate::{store::{not_saved, read_file, save_file, unread}, frames::push_others, app::Ev, web::{Options, Page, Script, TOKEN, at_home, is_panel, option, text}};
+use crate::{store::{not_saved, read_file, save_file, unread}, frames::{push, push_others}, app::Ev, web::{Options, Page, Script, TOKEN, at_home, is_panel, option, text}};
 use serde_json::{Value, json};
 use std::{cell::{Cell, RefCell}, collections::HashSet, path::{Path, PathBuf}, sync::LazyLock};
 use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler, Microsoft::Web::WebView2::Win32::*};
@@ -34,6 +34,8 @@ pub struct Dark {
     mode: Cell<u8>,
     /// It has a dark theme of its own, so it is left alone.
     pub own: Cell<bool>,
+    /// It has something to draw. A page that never had anything stands on the colour of the theme instead of white.
+    drawn: Cell<bool>,
     script: Script,
     cover_script: Script,
 }
@@ -801,6 +803,18 @@ impl Page {
         }
         self.dark.cover.replace(self.dark.kept.borrow().clone());
         self.cover(None);
+        if !self.dark.drawn.get() {
+            // answers when it has drawn something, so not while it waits for its styles
+            let (id, args) = (self.id, json!({ "expression": "new Promise(r=>new PerformanceObserver(()=>r()).observe({type:'paint',buffered:true}))", "awaitPromise": true }));
+            call(&self.wv, w!("Runtime.evaluate"), args, move |_| push(Ev::Drawn(id)));
+        }
+    }
+
+    /// From now on a page without a colour of its own is white, as it expects.
+    pub fn drawn(&self) {
+        if !self.dark.drawn.replace(true) {
+            self.backdrop();
+        }
     }
 
     /// Other colours for as long as a slider moves. The engine draws them when it gets to it, and leaves out what came in between.
@@ -854,7 +868,9 @@ impl Page {
     pub fn backdrop_for(&self, url: &str) {
         self.cover_at(url, None);
         let dark = self.is_dark(url) || self.dark.on.get() && with(|p| p.may_be_native_dark(url));
-        self.stand_on(!self.dark.peek.get() && dark && with(|p| p.theme(url)["mode"] == 1));
+        // into an empty page its opener can write
+        let waits = !self.dark.drawn.get() && !matches!(url, "" | "about:blank") && !is_panel(self.id) && option(|o| o.dark);
+        self.stand_on(waits || !self.dark.peek.get() && dark && with(|p| p.theme(url)["mode"] == 1));
     }
 
     fn stand_on(&self, dark: bool) {

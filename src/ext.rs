@@ -2,7 +2,7 @@
 //! WebView2 runs them; this module only prepares the folder it loads them from.
 use crate::store::host;
 use serde_json::Value;
-use std::{fs, path::{Path, PathBuf}, sync::Mutex};
+use std::{fs, path::{Component, Path, PathBuf}, sync::Mutex};
 use windows::{Win32::System::Com::Urlmon::URLDownloadToFileW, core::HSTRING};
 
 /// An extension the user has installed.
@@ -214,6 +214,41 @@ fn page_of(m: &Value) -> Option<String> {
         .map(|p| p.trim_start_matches('/').to_string())
 }
 
+/// The files with an extension's icon, the best one for this many pixels first. Each is only read when it is asked for.
+pub fn icons(dir: &Path, size: u32) -> impl Iterator<Item = Vec<u8>> {
+    let m = json(dir.join("manifest.json")).unwrap_or_default();
+    icon_names(&m, size).into_iter().filter_map(move |name| fs::read(inside(dir, &name)?).ok())
+}
+
+/// The smallest that is large enough, then the next larger ones, then the largest of those that are too small.
+fn icon_names(m: &Value, size: u32) -> Vec<String> {
+    let mut out = vec![];
+    for from in [&m["icons"], &m["action"]["default_icon"]] {
+        let mut all: Vec<(u32, &str)> = from.as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.parse().ok()?, v.as_str()?))).collect();
+        all.sort_by_key(|(n, _)| if *n >= size { (0, *n) } else { (1, u32::MAX - n) });
+        out.extend(all.into_iter().map(|x| x.1).chain(from.as_str()).map(String::from));
+    }
+    out.truncate(8); // a manifest can name thousands
+    out
+}
+
+/// A file of an extension that its manifest names. That can say anything, so nothing outside the folder is touched, not
+/// even to look whether it is there: a link or a path could lead to another computer.
+fn inside(dir: &Path, name: &str) -> Option<PathBuf> {
+    let mut at = dir.to_path_buf();
+    for part in Path::new(name.trim_start_matches('/')).components() {
+        match part {
+            Component::Normal(p) => at.push(p),
+            Component::CurDir => continue,
+            _ => return None,
+        }
+        if fs::symlink_metadata(&at).ok()?.is_symlink() {
+            return None;
+        }
+    }
+    fs::symlink_metadata(&at).is_ok_and(|f| f.is_file() && f.len() <= 1_000_000).then_some(at)
+}
+
 /// For the list of extensions: what it can do or why it doesn't work, whether it has a page, and its version.
 pub fn about(dir: &Path) -> (Result<Offer, String>, bool, String) {
     let m = json(dir.join("manifest.json")).unwrap_or_default();
@@ -261,6 +296,43 @@ mod tests {
         assert_eq!(zip_part(&f), None);
         assert_eq!(zip_part(b"<html>"), None);
         assert_eq!(zip_part(b""), None);
+    }
+
+    #[test]
+    fn icon_sizes() {
+        let m = serde_json::json!({"icons": {"128": "c", "16": "a", "48": "b", "x": "no", "32": 5}, "action": {"default_icon": {"19": "d", "38": "e"}}});
+        assert_eq!(icon_names(&m, 18), ["b", "c", "a", "d", "e"]);
+        assert_eq!(icon_names(&m, 16)[0], "a");
+        assert_eq!(icon_names(&m, 300)[..3], ["c", "b", "a"]);
+        assert_eq!(icon_names(&serde_json::json!({"action": {"default_icon": "one.png"}}), 16), ["one.png"]);
+        assert!(icon_names(&serde_json::json!({"icons": ["a"], "action": {"default_icon": 7}}), 16).is_empty() && icon_names(&Value::Null, 16).is_empty());
+    }
+
+    #[test]
+    fn icons_stay_inside() {
+        let home = std::env::temp_dir().join(format!("aqualite-icons-{}", std::process::id()));
+        let dir = home.join("ext");
+        fs::create_dir_all(dir.join("img")).unwrap();
+        fs::create_dir_all(home.join("secret")).unwrap();
+        fs::write(dir.join("img/a.png"), "good").unwrap();
+        fs::write(home.join("secret/s.png"), "secret").unwrap();
+        fs::write(dir.join("big.png"), vec![0; 1_000_001]).unwrap();
+        for name in ["img/a.png", "/img/a.png", "./img/a.png", "img\\a.png"] {
+            assert_eq!(inside(&dir, name).and_then(|f| fs::read(f).ok()).as_deref(), Some(&b"good"[..]), "{name}");
+        }
+        let whole = home.join("secret/s.png").display().to_string();
+        for name in ["../secret/s.png", "img/../../secret/s.png", "..\\secret\\s.png", &whole, "\\\\localhost\\c$\\s.png", "//localhost/c$/s.png", "C:s.png", "\\\\?\\C:\\s.png", "big.png", "img", "", "gone.png"] {
+            assert_eq!(inside(&dir, name), None, "{name}");
+        }
+        // a junction, which needs no rights to make
+        let made = crate::system::tool("cmd.exe").args(["/c", "mklink", "/J"]).arg(dir.join("way")).arg(home.join("secret")).output().unwrap();
+        assert!(made.status.success() && dir.join("way/s.png").is_file());
+        assert_eq!(inside(&dir, "way/s.png"), None);
+        fs::write(dir.join("manifest.json"), r#"{"icons":{"16":"gone.png","32":"../secret/s.png","48":"img/a.png"}}"#).unwrap();
+        assert_eq!(icons(&dir, 16).collect::<Vec<_>>(), [b"good"]);
+        fs::remove_dir(dir.join("way")).unwrap(); // only the junction
+        fs::remove_dir_all(&home).unwrap();
+        assert_eq!(icons(&dir, 16).count(), 0);
     }
 
     #[test]

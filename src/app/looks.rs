@@ -204,18 +204,20 @@ impl App {
         if let Some(said) = said {
             self.undo = Some(Undo::Looks(old));
             self.say_with(said, "Undo", Ev::Undo);
+        } else if matches!(self.undo, Some(Undo::Looks(_))) {
+            // it would put back the list from before, without this change
+            self.undo = None;
+            self.say(String::new());
         }
     }
 
     /// Under a name that is there already it takes the place of the old one.
     pub(super) fn save_look(&mut self, name: &str) {
         let (name, text) = (name.trim().to_string(), self.look_text());
-        let there = self.store.read(FILE).iter().any(|e| same(&e.url, &name));
-        let said = if there { format!("{} has changed.", menus::clip(&name)) } else { format!("Saved. {} is next to the other themes.", menus::clip(&name)) };
         self.change_looks(|list| match list.iter_mut().find(|e| same(&e.url, &name)) {
             Some(e) => e.title = text,
             None => list.push(Entry::new(name, text)),
-        }, Some(said));
+        }, None);
     }
 
     pub(super) fn rename_look(&mut self, old: &str, new: &str) {
@@ -395,7 +397,7 @@ impl App {
                 let places = [left, left + p(34)];
                 match crate::cursor::pictures(crate::cursor::Look { choice: v, accent: th.accent, ..Default::default() }, p) {
                     Some(both) => for (picture, at) in both.into_iter().zip(places) {
-                        self.draw_picture(dc, picture, RECT { left: at, right: at + p(32), ..r });
+                        self.draw_picture(dc, picture, RECT { left: at, right: at + p(32), ..r }, 255);
                         let _ = unsafe { DeleteObject(picture.into()) };
                     },
                     None => for (name, at) in [IDC_ARROW, IDC_HAND].into_iter().zip(places) {
@@ -416,7 +418,7 @@ impl App {
                 let left = r.left + p(10);
                 for (i, picture) in crate::cursor::pictures(look, p).into_iter().flatten().enumerate() {
                     if i == 0 {
-                        self.draw_picture(dc, picture, RECT { left, right: left + p(48), ..r });
+                        self.draw_picture(dc, picture, RECT { left, right: left + p(48), ..r }, 255);
                     }
                     let _ = unsafe { DeleteObject(picture.into()) };
                 }

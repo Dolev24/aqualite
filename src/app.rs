@@ -307,6 +307,8 @@ pub enum Ev {
     Translated(u32, String),
     /// The page in this tab has its text.
     Parsed(u32),
+    /// The page in this tab has drawn something for the first time.
+    Drawn(u32),
     /// A page that is being translated wants these texts.
     LiveTexts(u32, String),
     /// Whether it is the language of the page, and which.
@@ -396,7 +398,7 @@ impl Ev {
             Ev::PageReady(id, _) | Ev::Loading(id, _) | Ev::Instead(id, ..) | Ev::NewDocument(id) | Ev::Dark(id, _) | Ev::Kept(id) | Ev::Visited(id) | Ev::Failed(id, _) | Ev::Url(id, _) | Ev::Title(id, _) | Ev::CanMove(id, ..)
             | Ev::Icon(id, ..) | Ev::Zoomed(id, _) | Ev::Blocked(id) | Ev::CloseTab(id) | Ev::CloseAnyway(id) | Ev::FullScreen(id, _) | Ev::Download(id, ..) | Ev::Idle(id, ..) | Ev::Frozen(id)
             | Ev::Typed(id, _) | Ev::PopupRefused(id) | Ev::OfferKey(id, _) | Ev::KeyUsed(id, _) | Ev::PageFocus(id) | Ev::Volume(id, _) | Ev::Sound(Input::Playing(id, _) | Input::Limited(id, _) | Input::Set(id, _) | Input::Slide(id, _))
-            | Ev::Answer(id, ..) | Ev::HidePart(id, ..) | Ev::Copied(id) | Ev::TranslationShown(id, ..) | Ev::TranslateAs(id, _) | Ev::Translated(id, _) | Ev::Parsed(id) | Ev::LiveTexts(id, _) | Ev::LiveOff(id) | Ev::Gesture(id, ..) | Ev::Popup(Popup { opener: id, .. }, _) => Some(*id),
+            | Ev::Answer(id, ..) | Ev::HidePart(id, ..) | Ev::Copied(id) | Ev::TranslationShown(id, ..) | Ev::TranslateAs(id, _) | Ev::Translated(id, _) | Ev::Parsed(id) | Ev::Drawn(id) | Ev::LiveTexts(id, _) | Ev::LiveOff(id) | Ev::Gesture(id, ..) | Ev::Popup(Popup { opener: id, .. }, _) => Some(*id),
             _ => None,
         }
     }
@@ -1064,6 +1066,9 @@ impl App {
             Ev::Env(res) => self.env_ready(res),
             Ev::PageReady(id, res) => self.page_ready(id, res),
             Ev::Loading(id, on) => {
+                if !on {
+                    self.drawn(id); // one that is out of sight doesn't draw
+                }
                 if let Some(s) = self.scout.as_mut().filter(|s| s.id == id) {
                     s.loading = on;
                     return;
@@ -1696,6 +1701,7 @@ impl App {
             Ev::TranslateAs(id, asked) => self.translate_as(id, &asked),
             Ev::Translated(id, answer) if id == self.engine.id => self.live_answer(&answer),
             Ev::Parsed(id) => self.live_next(id),
+            Ev::Drawn(id) => self.drawn(id),
             Ev::LiveTexts(id, word) => self.live_texts(id, &word),
             Ev::LiveAs(page, lang) => self.live_as(page, lang),
             Ev::LiveAlways(lang) => self.live_always(lang),

@@ -503,14 +503,16 @@ impl App {
                 back();
                 let on = state == shield::State::On;
                 let color = if on { th.accent_text } else { th.dim };
-                self.icon(dc, icons::SHIELD, color, RECT { left: r.left + p(5), right: r.left + p(23), ..r });
                 let count = match state {
                     shield::State::On if n > 999 => "999+".into(),
                     shield::State::On => n.to_string(),
                     shield::State::Loading => "...".into(),
                     _ => "off".into(),
                 };
-                self.label(dc, &count, self.tab, th.dim, RECT { left: r.left + p(25), ..r }, DT_LEFT);
+                // both together in the middle: the shield is 12 of the 16 px of its icon, with 5 px between them
+                let left = ((r.left + r.right - p(17) - self.width_of(&count, self.tab)) / 2).max(r.left + p(3));
+                self.icon(dc, icons::SHIELD, color, RECT { left: left - p(2), right: left - p(2) + p(16), ..r });
+                self.label(dc, &count, self.tab, th.dim, RECT { left: left + p(17), ..r }, DT_LEFT);
             }
             Part::Downloads => {
                 let (running, share, failed) = self.download_state();
@@ -745,7 +747,7 @@ impl App {
                 }
             },
             Some(Badge::Icon(i)) => self.icon(dc, *i, if hot { th.text } else { th.dim }, at),
-            None => {}
+            Some(Badge::Extension(_)) | None => {}
         }
         let mut right = r.right - p(16);
         if row.gone.is_some() {
@@ -870,6 +872,10 @@ impl App {
                     None => self.label(dc, c.encode_utf8(&mut [0; 4]), self.font, th.text, b, DT_CENTER),
                 },
                 Badge::Icon(i) => self.icon(dc, *i, th.text, b),
+                Badge::Extension(id) => match self.extension_face(id, p(18)) {
+                    Some(face) => self.draw_face(dc, face, b.left + p(5), b.top + p(5)),
+                    None => self.icon(dc, icons::PUZZLE, th.text, b),
+                },
             }
             left += p(40);
         }
