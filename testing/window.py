@@ -54,7 +54,6 @@ def launch(*args, more='', **env):
     e = dict(os.environ, AQUALITE_QUIET='1', **env)  # off the screen, and never in front
     # this comes on top of what the browser passes itself: a flag left out here is still there
     e['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = (
-        '--enable-low-end-device-mode '
         '--js-flags=--optimize-for-size,--max-semi-space-size=2 '
         '--disable-sync --disable-domain-reliability --disable-default-apps --disable-crash-reporter --disable-breakpad '
         '--enable-features=BackForwardCache,BackForwardCacheSize:cache_size/1/foreground_cache_size/1,'

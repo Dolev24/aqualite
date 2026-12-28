@@ -463,12 +463,13 @@ pub fn create_env(dir: &std::path::Path, how: Engine) -> Result<()> {
     unsafe {
         options.set_are_browser_extensions_enabled(how.extensions);
         // Never --process-per-site: a new tab then waits for every busy tab of the same site.
+        // Never --enable-low-end-device-mode: a player may then keep only 30 MB of video instead of 150,
+        // and Twitch in 1080p stops for good at the hole that leaves (testing/buffer.py).
         // Low-RAM engine flags: compact V8 heaps,
         // aggressive background timer throttling, PartitionAlloc reclamation, and unused Chromium services off.
         // Back-Forward Cache stays on (one entry per tab) with WebView2's inactive eviction disabled.
         let mut more = concat!(
-            "--enable-low-end-device-mode",
-            " --js-flags=--optimize-for-size,--max-semi-space-size=2",
+            "--js-flags=--optimize-for-size,--max-semi-space-size=2",
             // the engine's own updates stay on: they bring the lists of revoked certificates and trackers, and what protected video needs
             " --disable-sync --disable-domain-reliability --disable-default-apps --disable-crash-reporter --disable-breakpad",
             " --enable-features=BackForwardCache,BackForwardCacheSize:cache_size/1/foreground_cache_size/1,",
