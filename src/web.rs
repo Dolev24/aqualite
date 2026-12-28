@@ -650,6 +650,14 @@ fn heard(id: u32, word: &str) {
     }
 }
 
+/// What `popfit.js` says, and which extension said it.
+fn fits(from: &str, word: &str) -> Option<(String, [i32; 3])> {
+    let of = from.strip_prefix("chrome-extension://")?.split('/').next()?;
+    let mut all = word.strip_prefix("fit ")?.split(' ').map(|n| n.parse::<u16>().ok().map(i32::from));
+    let fit = [all.next()??, all.next()??, all.next()??];
+    all.next().is_none().then(|| (of.into(), fit))
+}
+
 /// A picture on disk for the clipboard.
 pub fn load_picture(file: &Path) -> Option<HBITMAP> {
     let (mut bmp, mut out) = (std::ptr::null_mut(), HBITMAP::default());
@@ -790,6 +798,9 @@ impl Page {
                         "aqualite-add" if store_id(&from).is_some() => push_for(id, Ev::Do(Action::AddFromStore)),
                         word if is_panel(id) && from.starts_with(TRANSLATOR) => if let Some(answer) = word.strip_prefix("translated ") {
                             push(Ev::Translated(id, answer.into()));
+                        },
+                        word if is_panel(id) && word.starts_with("fit ") => if let Some((of, fit)) = fits(&from, word) {
+                            push(Ev::PanelFits(id, of, fit));
                         },
                         word if word.starts_with("live ") => if word.len() < crate::app::LIVE_MOST {
                             push(Ev::LiveTexts(id, word[5..].into()));
@@ -1481,7 +1492,7 @@ impl Page {
                 const hit=all.find(x=>x.url==site)||all.sort((a,b)=>(b.lastAccessed||0)-(a.lastAccessed||0))[0];return hit?[hit]:[]}};
             t.query=(q,done)=>{{const p=q?.active||q?.highlighted?current():query(q);return done?void p.then(done):p}};
             r.openOptionsPage=done=>{{const m=r.getManifest(),p=t.create({{url:r.getURL(m.options_ui?.page||m.options_page)}});return done?void p.then(()=>done()):p.then(()=>{{}})}};
-            }})()", serde_json::Value::from(site));
+            }})();\n{}", serde_json::Value::from(site), include_str!("popfit.js"));
         let (wv, url) = (self.wv.clone(), HSTRING::from(url));
         let ready = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, _| unsafe { wv.Navigate(&url) }));
         let _ = unsafe { self.wv.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(js), &ready) };
@@ -1948,6 +1959,14 @@ mod tests {
     fn labels_of_the_engine() {
         assert_eq!(without_marks("Save &as..."), "Save as...");
         assert_eq!(without_marks("&Search for \"A && B\""), "Search for \"A & B\"");
+    }
+
+    #[test]
+    fn sizes_of_pop_ups() {
+        assert_eq!(fits("chrome-extension://abc/p.html", "fit 400 210 0"), Some(("abc".into(), [400, 210, 0])));
+        for (from, word) in [("https://abc/p.html", "fit 1 2 3"), ("chrome-extension://abc/", "fit 1 2"), ("chrome-extension://abc/", "fit 1 2 3 4"), ("chrome-extension://abc/", "fit -1 2 3"), ("chrome-extension://abc/", "fit 1 2 99999"), ("chrome-extension://abc/", "fit 1  3")] {
+            assert_eq!(fits(from, word), None, "{from} {word}");
+        }
     }
 
     #[test]

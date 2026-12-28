@@ -49,7 +49,7 @@ pub use theme::{AS_WINDOWS, Colour, HUES, OWN_ACCENT, THEMES, read_colour};
 pub use volume::Input;
 
 use crate::{
-    TIMER_CLOCK, TIMER_KEY, TIMER_LEAVE, TIMER_NOTICE, TIMER_AHEAD, TIMER_PEEK, TIMER_SCROLL, TIMER_SLIDE, WM_MENU, ask::{Ask, ask, tell}, check_channels, commands::{Needs, command, hint}, ext::{self, Installed}, fetch_extension,
+    TIMER_CLOCK, TIMER_KEY, TIMER_LEAVE, TIMER_NOTICE, TIMER_AHEAD, TIMER_PANEL, TIMER_PEEK, TIMER_SCROLL, TIMER_SLIDE, WM_MENU, ask::{Ask, ask, tell}, check_channels, commands::{Needs, command, hint}, ext::{self, Installed}, fetch_extension,
     settings::{SAVERS, SECTIONS, Setting, TABLE, ZOOMS}, commands, frames, shield, sites, store::{self, Entry, LATER, Store, host, resolve}, system, tools, twitch, update, web::{self, Asking, Page, Permit, Popup, Process, is_panel},
 };
 use dark::DarkMenu;
@@ -211,6 +211,9 @@ pub enum Ev {
     ExtensionFailed,
     Cleared(bool),
     ClosePanel,
+    /// What a pop-up of this extension wants to be: width, height, and how wide its scrollbar is, in pixels of the screen.
+    PanelFits(u32, String, [i32; 3]),
+    PanelLate,
     PageFocus(u32),
     /// How far the wheel turned, and where the mouse is on the screen.
     Wheel(i32, POINT),
@@ -414,7 +417,7 @@ impl Ev {
         match self {
             Ev::PageReady(id, _) | Ev::Loading(id, _) | Ev::Instead(id, ..) | Ev::NewDocument(id) | Ev::Dark(id, _) | Ev::Kept(id) | Ev::Visited(id) | Ev::Failed(id, _) | Ev::Url(id, _) | Ev::Title(id, _) | Ev::CanMove(id, ..)
             | Ev::Icon(id, ..) | Ev::Zoomed(id, _) | Ev::Blocked(id) | Ev::CloseTab(id) | Ev::CloseAnyway(id) | Ev::FullScreen(id, _) | Ev::Download(id, ..) | Ev::Idle(id, ..) | Ev::Frozen(id)
-            | Ev::Typed(id, _) | Ev::PopupRefused(id) | Ev::OfferKey(id, _) | Ev::KeyUsed(id, _) | Ev::PageFocus(id) | Ev::Volume(id, _) | Ev::Sound(Input::Playing(id, _) | Input::Limited(id, _) | Input::Set(id, _) | Input::Slide(id, _))
+            | Ev::Typed(id, _) | Ev::PopupRefused(id) | Ev::OfferKey(id, _) | Ev::KeyUsed(id, _) | Ev::PageFocus(id) | Ev::PanelFits(id, ..) | Ev::Volume(id, _) | Ev::Sound(Input::Playing(id, _) | Input::Limited(id, _) | Input::Set(id, _) | Input::Slide(id, _))
             | Ev::Answer(id, ..) | Ev::HidePart(id, ..) | Ev::Copied(id) | Ev::TranslationShown(id, ..) | Ev::TranslateAs(id, _) | Ev::Translated(id, _) | Ev::Parsed(id) | Ev::Drawn(id) | Ev::ShowNow(id) | Ev::Loaded(id) | Ev::Recolour(id) | Ev::LiveTexts(id, _) | Ev::LiveOff(id) | Ev::Gesture(id, ..) | Ev::Popup(Popup { opener: id, .. }, _) => Some(*id),
             _ => None,
         }
@@ -758,6 +761,10 @@ pub struct App {
     panel_shown: bool,
     /// The extension whose pop-up that is.
     panel_of: Option<String>,
+    /// What it wants to be, see `Ev::PanelFits`.
+    panel_fit: [i32; 3],
+    /// It waits outside the window until its size is known.
+    panel_waits: bool,
     /// Each with the container it is for.
     jobs: Vec<(u8, Job)>,
     panel_jar: u8,
@@ -895,7 +902,7 @@ impl App {
             scroll: Scroll::default(), pull: None, rects: vec![], room: 0, mouse: POINT::default(), aim: None, ahead_want: RefCell::new(None), scout: None, laid: vec![], news: String::new(), news_button: None, undo: None,
             closed: if private { vec![] } else { store.read("closed.txt") }, notes: if private { vec![] } else { store.read("notes.txt") }, downs: Down::shared(&store),
             store, dir, bare, gone: false, desk: 0, parked: false, backdrop: Default::default(), asked: String::new(), asking: false, engine_words: Default::default(), peeking: false, side_open: false, name: String::new(), applied: Cell::new(0), picked: vec![], drag: None, drop_state: Default::default(), unread: Cell::new(0), engine_fault: String::new(), tabs: vec![], groups: vec![], active: 0, pair: None, first_tab: Cell::new(0), follow: Cell::new(true),
-            panel: View::None, panel_id: web::PANELS + next_id(), panel_shown: false, panel_of: None, jobs: vec![], panel_jar: 0, translating: None, engine: live::Engine::new(), fetching_page: false, fetching: false, clearing: 0, rows: vec![], drops: vec![], update: None, offered: None, bar_widths: vec![], menu: None, hover: None, focus: None, restore: None,
+            panel: View::None, panel_id: web::PANELS + next_id(), panel_shown: false, panel_of: None, panel_fit: [0; 3], panel_waits: false, jobs: vec![], panel_jar: 0, translating: None, engine: live::Engine::new(), fetching_page: false, fetching: false, clearing: 0, rows: vec![], drops: vec![], update: None, offered: None, bar_widths: vec![], menu: None, hover: None, focus: None, restore: None,
             page_full: false, on_top: false, tab_width: Cell::new(None), drop_mouse: POINT::default(), over: None, cross: None, slide: None, more_cursors: false, folder: None,
             clear: [true, true, true, true, false, false], clear_from: 0, permits: vec![], jars: vec![], glass: false, trying: None, dock: None, dock_wide: 400, site_menu: None, processes: vec![], used: vec![], first_run, last_tabs: vec![], running: false, scale: 100, turned: 0, leaving: false,
             sleep_after: Duration::ZERO, close_after: Duration::ZERO, sleep_ticks: 0, trim_frozen: false, last_pressure: None, was_minimised: false, channels_checked: None, sound: Sound::default(), unmark: None, dark: DarkMenu::default(), exts: Default::default(), theme: look(0, 0, true, false, 0, [None; 4]),
@@ -1511,6 +1518,8 @@ impl App {
                 self.focus_page();
             }
             Ev::ClosePanel => {}
+            Ev::PanelFits(_, of, fit) => self.panel_fits(&of, fit),
+            Ev::PanelLate => self.panel_late(),
             Ev::PageFocus(id) => {
                 if self.scout.as_ref().is_some_and(|s| s.id == id) {
                     return;

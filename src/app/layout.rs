@@ -615,6 +615,7 @@ impl App {
         self.place_list();
         self.place_sound();
         self.place_unmark();
+        self.place_panel();
         self.place_notice();
         self.set_clock();
         self.repaint();

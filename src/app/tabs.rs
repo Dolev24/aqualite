@@ -951,19 +951,62 @@ impl App {
             }
             Job::Show(id, url) => {
                 page.open_popup(&url, self.front().map_or("", |t| &t.url));
-                let (all, p) = (self.client(), |v| self.px(v));
-                let top = self.strip_h() + self.bar_h() + p(2);
-                let (w, h) = ((all.right - p(16)).min(p(400)), (all.bottom - p(8) - top).clamp(0, p(600)));
-                // under its icon, or the button of the list it was chosen in
-                let icon = self.store.pins.iter().position(|x| *x == id).and_then(|i| self.rect_of(Part::Pinned(i)));
-                let right = icon.or(self.rect_of(Part::Extensions)).map_or(all.right, |r| r.right).min(all.right - p(8)).max(w + p(8));
-                let _ = unsafe { SetWindowPos(self.panel_box, Some(HWND_TOP), right - w, top, w, h, SWP_SHOWWINDOW) };
-                page.show(Some(RECT { left: 0, top: 0, right: w, bottom: h }));
-                page.focus();
                 (self.panel_shown, self.panel_of) = (true, Some(id));
+                // small, or what is as high as the window would keep it large
+                (self.panel_fit, self.panel_waits) = ([self.px(25), 0, 0], true);
+                self.place_panel();
+                self.focus_page();
+                unsafe { SetTimer(Some(self.hwnd), TIMER_PANEL, 1000, None) };
                 self.repaint();
             }
         }
+    }
+
+    /// Put the pop-up under its icon, as large as it wants to be and there is room for; at most what Chrome allows.
+    pub(super) fn place_panel(&self) {
+        let (true, View::Live(page)) = (self.panel_shown, &self.panel) else { return };
+        let (all, p) = (self.client(), |v| self.px(v));
+        let top = self.strip_h() + self.bar_h() + p(2);
+        let most = [(all.right - p(16)).clamp(0, p(800)), (all.bottom - p(8) - top).clamp(0, p(600))];
+        let [w, h, bar] = self.panel_fit;
+        // what is cut off gets a scrollbar, which takes from the other side
+        let size = |v: i32, other: i32, i: usize| (v + if other > most[1 - i] { bar } else { 0 }).max(p(25)).min(most[i]);
+        let (w, h) = (size(w, h, 0), size(h, w, 1));
+        // under its icon, or the button of the list it was chosen in
+        let icon = self.store.pins.iter().position(|x| self.panel_of.as_ref() == Some(x)).and_then(|i| self.rect_of(Part::Pinned(i)));
+        let right = icon.or(self.rect_of(Part::Extensions)).map_or(all.right, |r| r.right).min(all.right - p(8)).max(w + p(8));
+        let left = if self.panel_waits { -w - p(8) } else { right - w };
+        let _ = unsafe { SetWindowPos(self.panel_box, Some(HWND_TOP), left, top, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE) };
+        page.show(Some(RECT { left: 0, top: 0, right: w, bottom: h }));
+    }
+
+    /// The pop-up said what it wants to be.
+    pub(super) fn panel_fits(&mut self, of: &str, fit: [i32; 3]) {
+        if !self.panel_shown || self.panel_of.as_deref() != Some(of) {
+            return; // of one that is closed
+        }
+        let least = self.px(25);
+        // it can look different at its real width, so that comes first, and the height it has then
+        if self.panel_waits && fit[0].max(least) != self.panel_fit[0].max(least) {
+            self.panel_fit = [fit[0], 0, 0];
+            return self.place_panel();
+        }
+        self.panel_fit = fit;
+        self.reveal_panel();
+    }
+
+    /// No size came: the page takes long, or its scripts don't run.
+    pub(super) fn panel_late(&mut self) {
+        if self.panel_waits {
+            self.panel_fit = [self.px(400), self.px(600), 0];
+        }
+        self.reveal_panel();
+    }
+
+    fn reveal_panel(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_PANEL) };
+        self.panel_waits = false;
+        self.place_panel();
     }
 
     /// Done with the current job. Starts over when there is more to do.
@@ -971,7 +1014,8 @@ impl App {
         if let View::Live(p) = std::mem::replace(&mut self.panel, View::None) {
             p.close();
         }
-        (self.panel_shown, self.running) = (false, false);
+        (self.panel_shown, self.panel_waits, self.running) = (false, false, false);
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_PANEL) };
         if self.panel_of.take().is_some() {
             self.repaint();
         }

@@ -62,7 +62,7 @@ every feature of Chrome, Edge, Firefox, Brave and Opera whether it is here, and 
 Open an extension's page in the Chrome Web Store and click "Add to Aqualite", the button that says "Add to
 Chrome" in Chrome. Aqualite shows what the extension may do and asks before adding it. Themes can't be added.
 The puzzle piece in the toolbar lists them: those that can see or change the open page first. A click on one opens its
-pop-up, and the pin gives it an icon of its own in the toolbar. The three dots, or a right-click on such an icon, have its
+pop-up, which is as large as what is in it, up to 800 x 600, and the pin gives it an icon of its own in the toolbar. The three dots, or a right-click on such an icon, have its
 options, switch it off and on, and remove it. The extensions page does the same, says what each may do, and adds one from a
 folder. An extension without an icon that can be drawn (SVG can't) has a puzzle piece. In a narrow window the icons that
 don't fit stay in the list.
@@ -151,6 +151,7 @@ A copy you build yourself looks for updates here too, and would be replaced by t
 | `src/twitch.rs` | Checking whether Twitch channels are live |
 | `src/update.rs` | Getting new versions |
 | `src/ext.rs` | Fetching and reading extensions |
+| `src/popfit.js` | Works out in an extension's pop-up how large it wants to be |
 | `src/store.rs` | Bookmarks, history, address parsing |
 
 User data is in `%LOCALAPPDATA%\Aqualite`. A folder called `data` next to the program is used instead when there is one, for a

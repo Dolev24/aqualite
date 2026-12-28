@@ -502,8 +502,10 @@ impl App {
             Part::Shield => {
                 let (state, n) = shield::with(|s| (s.state(&tab.url), s.blocked(tab.id)));
                 back();
-                let on = state == shield::State::On;
-                let color = if on { th.accent_text } else { th.dim };
+                let (color, bar) = match state {
+                    shield::State::On => (if th.dark { 0xe93a35 } else { 0xd92b2b }, 0xffffff),
+                    _ => (th.off, if hot { th.hover } else { th.bar }),
+                };
                 let count = match state {
                     shield::State::On if n > 999 => "999+".into(),
                     shield::State::On => n.to_string(),
@@ -512,7 +514,11 @@ impl App {
                 };
                 // both together in the middle: the shield is 12 of the 16 px of its icon, with 5 px between them
                 let left = ((r.left + r.right - p(17) - self.width_of(&count, self.tab)) / 2).max(r.left + p(3));
-                self.icon(dc, icons::SHIELD, color, RECT { left: left - p(2), right: left - p(2) + p(16), ..r });
+                let x = left - p(2);
+                self.icon(dc, icons::SHIELD_ON, color, RECT { left: x, right: x + p(16), ..r });
+                // drawn from the middle outwards, so it stays in the middle at any scaling
+                let (x, y) = (x + p(8), (r.top + r.bottom - p(16)) / 2 + p(8));
+                fill(dc, RECT { left: x - p(3), right: x + p(3), top: y - p(1), bottom: y + p(1) }, bar);
                 self.label(dc, &count, self.tab, th.dim, RECT { left: left + p(17), ..r }, DT_LEFT);
             }
             Part::Downloads => {

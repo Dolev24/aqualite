@@ -1,14 +1,15 @@
 """python extpanel.py path\\to\\aqualite.exe [part]   Extensions in the toolbar and the list under the puzzle piece: what is used on a
 site, pinning, the menu of a row, the pop-up under its icon, off and on, removing, a narrow window, a second one and a
-private one. `update <folder>`: adding and updating, with the unpacked extension in that folder, which needs a pop-up.
-Needs a debug build (AQUALITE_DPI pretends a scaling) and a desktop of its own. One part after the other, about
-two minutes: a menu closes when the window of another part comes to the front.
+private one. `fit-…`: how large pop-ups are. `update <folder>`: adding and updating, with the unpacked extension in that folder, which
+needs a pop-up. Needs a debug build (AQUALITE_DPI pretends a scaling) and a desktop of its own. One part after the other, about
+five minutes: a menu closes when the window of another part comes to the front.
 Pictures are left in Temp, in aqualite-extpanel."""
 import base64, hashlib, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
 
 HOME = os.path.join(tempfile.gettempdir(), 'aqualite-extpanel')
 PARTS = {'dark-100': (96, ''), 'light-100': (96, 'theme\t7\n'), 'dark-125': (120, ''), 'light-150': (144, 'theme\t7\n'), 'dark-200': (192, ''),
-         'pins': (96, ''), 'popup': (96, ''), 'change': (96, ''), 'empty': (96, ''), 'update': (96, ''), 'early': (96, '')}
+         'pins': (96, ''), 'popup': (96, ''), 'change': (96, ''), 'empty': (96, ''), 'update': (96, ''), 'early': (96, ''),
+         'fit-100': (96, ''), 'fit-150': (144, ''), 'fit-200': (192, '')}
 if len(sys.argv) < 3:
     wrong = sum([subprocess.call([sys.executable, os.path.abspath(__file__), sys.argv[1], name]) != 0 for name in PARTS])
     print('all ok' if not wrong else f'{wrong} parts wrong')
@@ -50,7 +51,7 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 PAGE = f'http://127.0.0.1:{server.server_port}/'
 
 
-def extension(folder, title, colour=None, letter='', **more):
+def extension(folder, title, colour=None, letter='', page=None, **more):
     """Its folder and its id."""
     folder = os.path.join(out, 'ext', folder)
     os.makedirs(folder)
@@ -64,9 +65,12 @@ def extension(folder, title, colour=None, letter='', **more):
         more['icons'] = {'128': 'a.png'}
     with open(os.path.join(folder, 'manifest.json'), 'w', encoding='utf8') as f:
         json.dump(dict(manifest_version=3, name=title, version='1.0', key=base64.b64encode(der).decode()) | more, f)
-    for page in ('p.html', 'o.html'):
-        with open(os.path.join(folder, page), 'w') as f:
-            f.write(f'<title>{page}</title><body style="background:#246;color:#fff;font:20px Segoe UI">{page}')
+    for file in ('p.html', 'o.html'):
+        with open(os.path.join(folder, file), 'w') as f:
+            f.write(page[0] if page else f'<title>{file}</title><body style="background:#246;color:#fff;font:20px Segoe UI">{file}')
+    if page:
+        with open(os.path.join(folder, 'p.js'), 'w') as f:
+            f.write(page[1])
     return folder, ''.join(chr(97 + int(c, 16)) for c in hashlib.sha256(der).hexdigest()[:32])
 
 
@@ -75,6 +79,35 @@ LONG, HEBREW = 'A very long name of an extension that goes on until there is no 
 ALL = [('Night Reader', '#3a7bd5', pop | every | dict(options_ui=dict(page='o.html')), True), ('Quiet Ads', '#c0392b', pop | dict(permissions=['declarativeNetRequest']), True),
        ('Better Chat', '#8e44ad', every | dict(options_page='/o.html'), True), (LONG, '#16a085', pop | every, True), (HEBREW, '#e67e22', pop | every, True),
        ('Volume Helper', '#27ae60', pop | dict(permissions=['activeTab']), True), ('No Icon', None, {}, True), ('Notes', '#f1c40f', pop, True), ('Old Helper', '#7f8c8d', pop | every, False)]
+
+
+def fit_page(css, body, js=''):
+    return f'<!doctype html><title>p.html</title><style>*{{box-sizing:border-box}}body{{margin:0;background:#246}}{css}</style><body>{body}<script src="p.js"></script>', js
+
+
+# their pages, and the size each should have: width, height; None is not checked here
+LIST = '<div id=l style="flex:1;overflow:auto;min-height:0">' + '<p style="height:40px;margin:0">row</p>' * 30 + '</div>'
+FITS = {
+    'Small': (fit_page('body{width:250px;height:120px}', 'x'), 250, 120),
+    'Old style': (('<title>p.html</title><script src="p.js"></script><body style="background:#246"><div style="width:284px;height:104px">x</div>', ''), 300, 120),
+    'Wide': (fit_page('', '<div style="width:600px;height:300px">x</div>'), 600, 300),
+    'Huge': (fit_page('', '<div style="width:900px;height:900px">x</div>'), 800, 600),
+    'High': (fit_page('', '<div style="width:300px;height:900px">x</div>'), 315, 600),
+    'Full height': (fit_page('html,body{height:100%}', '<div style="width:320px;height:240px">x</div>'), 320, 240),
+    'Window high': (fit_page('body{min-height:100vh;box-sizing:content-box;padding:10px;width:280px}', '<div style="height:180px">x</div>'), 300, 200),
+    'Own size': (fit_page('html{width:420px;height:260px}', 'x'), 420, 260),
+    'Late': (fit_page('', '<div id=a style="width:300px;height:100px">x</div>', "setTimeout(()=>a.insertAdjacentHTML('afterend','<div style=\"width:500px;height:200px\">y</div>'),500)"), 500, 300),
+    'Shrinks': (fit_page('', '<div style="width:300px;height:100px">x</div><div id=a style="width:500px;height:300px">y</div>', "setTimeout(()=>a.remove(),500)"), 300, 100),
+    'Late root': (fit_page('', '<div id=a></div>', "setTimeout(()=>a.innerHTML='<div style=\"width:350px;height:250px\">y</div>',200)"), 350, 250),
+    'Text': (fit_page('body{font:16px Segoe UI}', 'Only a few words of text'), None, None),
+    'Loose': (fit_page('', '<div style="position:absolute;width:260px;height:180px">x</div>' '<div style="width:260px"></div>'), 260, 180),
+    'Silent': (fit_page('', '<div style="width:250px;height:100px">x</div>', 'chrome.webview.postMessage=()=>{}'), 400, 600),
+    'Swings': (fit_page('body{width:500px;height:100px}@media(min-width:450px){body{width:300px}}', 'x'), 500, 100),
+    'Turns': (fit_page('', '<div id=a style="width:300px;height:100px">x</div>', "addEventListener('resize',()=>{a.style.height=innerHeight<150?'200px':'100px'})"), 300, 200),
+    'Lists': (fit_page('html,body{height:100%}body{width:300px;display:flex;flex-direction:column}', '<b id=a>x</b>' + LIST), 300, 600),
+}
+if name.startswith('fit'):
+    ALL = [(t, None, pop | dict(page=v[0]), True) for t, v in FITS.items()]
 made = {t: extension(str(i), t, c, **more) for i, (t, c, more, _) in enumerate(ALL)} if name not in ('empty', 'update') else {}
 ids = {t: i for t, (_, i) in made.items()}
 with open(os.path.join(out, 'extensions.txt'), 'w', encoding='utf8') as f:
@@ -188,7 +221,7 @@ def said():
 
 
 def begin(size=(1000, 800), arg=PAGE, real=()):
-    p = start(arg, size=(px(size[0]), px(size[1])), more='--load-extension=' + ','.join(made[t][0] for t in real) if real else '')
+    p = start(arg, size=(px(size[0]), px(size[1])), more='--load-extension=' + ','.join(made[t][0] for t in real) + (f' --force-device-scale-factor={dpi / 96}' if name.startswith('fit') else '') if real else '')
     rest()
     u.SetWindowPos(C.c_void_p(win()), None, 20, 20, 0, 0, 0x15)
     until(lambda: 'A page' in text(win())) if arg == PAGE else None
@@ -320,15 +353,9 @@ def pins():
 
 
 def pop_box():
-    """Where the pop-up is, from the right edge of the window."""
-    for c in children():
-        if class_of(c) == 'Static' and u.IsWindowVisible(C.c_void_p(c)) and children(c):
-            r, a = W.RECT(), W.RECT()
-            u.GetWindowRect(C.c_void_p(c), C.byref(r))
-            u.GetClientRect(C.c_void_p(win()), C.byref(a))
-            o = W.POINT(a.right, 0)
-            u.ClientToScreen(C.c_void_p(win()), C.byref(o))
-            return o.x - r.right
+    """Where the pop-up is, from the right edge of the window. It waits outside until its size is known."""
+    b = fit_box()
+    return b and b[2]
 
 
 def popup():
@@ -496,6 +523,76 @@ def early():
     check('and it stays', pop_box() is not None)
 
 
+def fit_box():
+    """The pop-up in the window: how wide and high it is, how far its right edge is from that of the window, and
+    how high it can be there."""
+    for c in children():
+        if class_of(c) == 'Static' and u.IsWindowVisible(C.c_void_p(c)) and children(c):
+            r = W.RECT()
+            u.GetWindowRect(C.c_void_p(c), C.byref(r))
+            u.MapWindowPoints(None, C.c_void_p(win()), C.byref(r), 2)
+            a = W.RECT()
+            u.GetClientRect(C.c_void_p(win()), C.byref(a))
+            if r.left >= 0:
+                return r.right - r.left, r.bottom - r.top, a.right - r.right, a.bottom - px(8) - r.top
+
+
+def shut():
+    key(27, next(c for c in children(name='Chrome_WidgetWin_1') if u.IsWindowVisible(C.c_void_p(c))))
+    at_part(500, 70)
+    until(lambda: fit_box() is None)
+
+
+def fit():
+    sizes = {}
+    for t, (_, w, h) in FITS.items():
+        opened()
+        on_row(t)
+        seen = [until(fit_box)]
+        end = time.time() + (1.6 if t in ('Late', 'Shrinks', 'Silent', 'Swings', 'Turns') else .7)
+        while time.time() < end:
+            if (b := fit_box()) != seen[-1]:
+                seen.append(b)
+            time.sleep(.005)
+        got = sizes[t] = seen[-1]
+        origin = 'chrome-extension://' + ids[t]
+        if w:
+            check(f'{t} is {w} x {h}', got and abs(got[0] - px(w)) <= 2 and abs(got[1] - min(px(h), got[3])) <= 2, (got, seen, js(origin, 'devicePixelRatio')))
+        check(f'{t}: the right edge stays under the button', len({s[2] for s in seen if s}) == 1, seen)
+        if t not in ('Late', 'Shrinks', 'Swings', 'Turns', 'Silent'):
+            check(f'{t}: no jump to be seen', len(seen) == 1, seen)
+        check(f'{t}: nothing left in its page', js(origin, "document.documentElement.attributes.length+document.adoptedStyleSheets.length+''") == ('"1"' if t == 'Window high' else '"0"'))
+        bars = js(origin, "[innerWidth-document.documentElement.clientWidth>0,innerHeight-document.documentElement.clientHeight>0]+''")
+        check(f'{t}: only what is cut off scrolls', bars == {'Huge': '"true,true"', 'High': '"true,false"'}.get(t, '"false,false"'), bars)
+        shot(os.path.join(out, t.replace(' ', '-') + '.png'))
+        if t == 'Lists':
+            js(origin, 'l.scrollTop=200')
+            time.sleep(.2)
+            js(origin, "window.n=0;l.onscroll=()=>n++;a.textContent='changed'")
+            time.sleep(.4)
+            at_list = js(origin, "l.scrollTop+' '+n")
+            check('a list stays where it was scrolled to', at_list == '"200 0"', at_list)
+        if t == 'Wide':
+            u.SetWindowPos(C.c_void_p(win()), None, 0, 0, px(560), px(420), 0x16)
+            time.sleep(.6)
+            small, r = fit_box(), W.RECT()
+            u.GetClientRect(C.c_void_p(win()), C.byref(r))
+            check('it stays inside a window that gets smaller', small and small[0] == r.right - px(16) and small[2] == px(8), small)
+            shot(os.path.join(out, 'narrow.png'))
+            u.SetWindowPos(C.c_void_p(win()), None, 0, 0, px(1100), px(800), 0x16)
+            time.sleep(.6)
+            check('and has its size again in a large one', fit_box() == got, fit_box())
+        shut()
+    check('a page with only text is small', sizes['Text'] and sizes['Text'][0] < px(150) and sizes['Text'][1] < px(200), sizes['Text'])
+    # closed before it could be seen
+    opened()
+    on_row('Late root')
+    shut()
+    time.sleep(1.5)
+    check('one that is closed at once does not come later', fit_box() is None, fit_box())
+    print({t: s and [round(v * 96 / dpi) for v in s[:2]] for t, s in sizes.items()})
+
+
 def icon_picture():
     path = os.path.join(out, 'bar.png')
     shot(path)
@@ -508,9 +605,9 @@ if name == 'early':
         f.write(ids['Night Reader'] + '\t\n')
     p = start(PAGE, size=(1000, 800), more='--load-extension=' + made['Night Reader'][0])
 else:
-    p = begin(real=[t for t in ids if t != 'Old Helper'] if name in ('popup', 'change') else ())
+    p = begin((1100, 800) if name.startswith('fit') else (1000, 800), real=[t for t in ids if t != 'Old Helper'] if name in ('popup', 'change') or name.startswith('fit') else ())
 try:
-    p = {'pins': pins, 'popup': popup, 'change': change, 'empty': empty, 'update': update, 'early': early}.get(name, looks)() or p
+    p = {'pins': pins, 'popup': popup, 'change': change, 'empty': empty, 'update': update, 'early': early}.get(name, fit if name.startswith('fit') else looks)() or p
 finally:
     p.kill()
 sys.exit(bool(failed))
