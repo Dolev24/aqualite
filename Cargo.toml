@@ -1,0 +1,28 @@
+[package]
+name = "aqualite-servo-test"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "A test browser on the Servo engine. Not part of Aqualite's releases."
+
+[dependencies]
+euclid = "0.22"
+dpi = "0.1"
+raw-window-handle = "0.6"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+servo = { version = "=0.9.0", default-features = false, features = [
+  "aws-lc-rs", "brotli-compression-stream", "bundled", "clipboard", "harfrust", "js_jit", "no-wgl", "subtlecrypto", "webgl",
+] }
+url = "2.5"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+  "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Threading",
+  "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+opt-level = "s"
+strip = true

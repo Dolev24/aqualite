@@ -1,0 +1,56 @@
+name: Servo test
+on:
+  push:
+    branches: [servo-test]
+permissions:
+  contents: read
+concurrency:
+  group: servo-test
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    env:
+      CARGO_TARGET_DIR: C:\t
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          cache-directories: C:\t
+      - name: Tools
+        shell: pwsh
+        run: |
+          $llvm = 'C:\Program Files\LLVM\bin'
+          & "$llvm\clang-cl.exe" --version
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+          $llvm >> $env:GITHUB_PATH
+          Get-PSDrive C, D | Format-Table
+      - name: Build
+        shell: pwsh
+        run: cargo build --release --locked
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item C:\t\release\aqualite-servo-test.exe dist
+          foreach ($dll in 'libEGL.dll', 'libGLESv2.dll') {
+            Copy-Item (Get-ChildItem C:\t\release -Recurse -Filter $dll | Select-Object -First 1) dist
+          }
+          foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') { Copy-Item "C:\Windows\System32\$dll" dist }
+          Get-ChildItem dist | Format-Table Name, Length
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aqualite-servo-test
+          path: dist
+      - name: Open websites
+        shell: pwsh
+        timeout-minutes: 30
+        run: |
+          Invoke-WebRequest https://github.com/Dolev24/aqualite/releases/latest/download/Aqualite.exe -OutFile Aqualite.exe
+          ./measure/measure.ps1 -Servo "$PWD\dist\aqualite-servo-test.exe" -Aqualite "$PWD\Aqualite.exe" -Out "$PWD\results"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results
+          path: results
