@@ -2,6 +2,7 @@ name: Servo test
 on:
   push:
     branches: [servo-test]
+    paths: ['src/**', 'measure/**', 'Cargo.*', .github/workflows/servo-test.yml]
 permissions:
   contents: read
 concurrency:
@@ -43,6 +44,9 @@ jobs:
         with:
           name: aqualite-servo-test
           path: dist
+      - name: Keys and mouse
+        shell: pwsh
+        run: ./measure/input.ps1 -Servo "$PWD\dist\aqualite-servo-test.exe" -Out "$PWD\results"
       - name: Open websites
         shell: pwsh
         timeout-minutes: 30

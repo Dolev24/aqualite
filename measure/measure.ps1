@@ -28,19 +28,25 @@ $sites = [ordered]@{
     github = 'https://github.com/servo/servo'
 }
 
-function Family([int]$id) {
-    $all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId
-    $ids = @($id)
+# The program and everything it started. The page engine of Aqualite isn't always its child, but always has its data folder.
+function Family([int]$id, [string]$data) {
+    $all = @(Get-CimInstance Win32_Process)
+    $ids = [Collections.Generic.HashSet[int]]::new()
+    [void]$ids.Add($id)
     do {
         $n = $ids.Count
-        $ids = @($ids) + @($all | Where-Object { $ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId } | ForEach-Object { $_.ProcessId })
+        foreach ($p in $all) {
+            if ($ids.Contains([int]$p.ParentProcessId) -or ($p.Name -eq 'msedgewebview2.exe' -and "$($p.CommandLine)".Contains($data))) {
+                [void]$ids.Add([int]$p.ProcessId)
+            }
+        }
     } while ($ids.Count -gt $n)
-    $ids
+    @($ids)
 }
 
 $rows = foreach ($name in $sites.Keys) {
     foreach ($browser in 'servo', 'aqualite') {
-        $env:AQUALITE_DATA = Join-Path ([IO.Path]::GetTempPath()) "aq-$name"
+        $env:AQUALITE_DATA = Join-Path ([IO.Path]::GetTempPath()) "aq-data-$name-"
         $exe = if ($browser -eq 'servo') { $Servo } else { $Aqualite }
         $log = "$Out\$name-servo.log"
         $arguments = if ($browser -eq 'servo') { @('--log', $log, $sites[$name]) } else { @($sites[$name]) }
@@ -56,7 +62,7 @@ $rows = foreach ($name in $sites.Keys) {
         $alive = !$p.HasExited
         $mb = 0; $count = 0; $cpu = 0
         if ($alive) {
-            $ids = Family $p.Id
+            $ids = Family $p.Id (Split-Path $env:AQUALITE_DATA -Leaf)
             $mb = [math]::Round((Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $ids -contains $_.IDProcess } |
                 Measure-Object WorkingSetPrivate -Sum).Sum / 1MB)
             $count = $ids.Count

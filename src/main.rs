@@ -244,14 +244,15 @@ fn to_url(text: &str) -> Option<Url> {
     Url::parse_with_params("https://duckduckgo.com/html/", [("q", text)]).ok()
 }
 
-/// What Task Manager shows: memory only this program uses. 0 when Windows doesn't say.
+/// What Task Manager shows: memory only this program uses.
 fn memory_mb() -> usize {
     unsafe {
         let mut m = PROCESS_MEMORY_COUNTERS_EX2::default();
         let size = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
         m.cb = size;
         if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m as *mut _ as *mut PROCESS_MEMORY_COUNTERS, size).as_bool() {
-            m.PrivateWorkingSetSize >> 20
+            // older versions of Windows leave the first one empty
+            (if m.PrivateWorkingSetSize > 0 { m.PrivateWorkingSetSize } else { m.PrivateUsage }) >> 20
         } else {
             0
         }
