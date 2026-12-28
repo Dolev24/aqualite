@@ -62,17 +62,19 @@ impl App {
 
     /// The page in this tab, or the one that loads ahead, has something to show.
     pub(super) fn drawn(&mut self, id: u32) {
-        let ahead = self.scout.as_ref().filter(|s| s.id == id).and_then(Scout::page);
-        let mut came = false;
-        if let Some(p) = ahead.or_else(|| self.tabs.iter().find(|t| t.id == id).and_then(Tab::page)) {
-            came = !p.is_there();
+        if let Some(p) = self.scout.as_ref().filter(|s| s.id == id).and_then(Scout::page) {
             p.drawn();
+        } else {
+            self.arrived(id, Page::drawn);
         }
-        let waited = self.stay.as_ref().is_some_and(|s| s.is_for(id));
-        if waited {
-            self.end_stay();
-        }
-        if waited || came && self.in_view(id) {
+    }
+
+    /// The page in this tab can be shown, if `how` says that it couldn't before.
+    pub(super) fn arrived(&mut self, id: u32, how: fn(&Page) -> bool) {
+        if self.tab(id).and_then(|t| t.page()).is_some_and(how) && self.in_view(id) {
+            if self.is_active(id) && unsafe { GetFocus() } != self.edit {
+                self.show_address(); // of what is really there
+            }
             self.layout();
         }
     }

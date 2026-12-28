@@ -6,7 +6,7 @@ pub enum Setting {
     Engine, PrivateEngine, Restore, HomeButton, Suggest, Ahead, Ask, SugTabs, SugMarks, SugPages, Copied, KeepWords,
     Theme, Accent, Opacity, Corners, Cursor, CursorSize, CursorFade, Bar, BarLook, BarHome, Side, SideRight, SideWidth, SideSmall, Tree, HideSearch, Compact, Zoom, PageLook, Darken, FullAddress, Offers, FullBar, Underline, PageFont, Outline, Grey,
     Clock, Count, Top, TopRows, Recent, Water, Picture, Offline, MarkTiles,
-    Next, OutNext, Jump, Twitch, Autoplay, AutoPip, LastUsed, KeepWindow, Popups, WheelTabs, ClickMute, TabSize, HideCross, DoubleClose, DropGroup, AutoGroup, Traces, AskClose,
+    Next, OutNext, Jump, Behind, Twitch, Autoplay, AutoPip, LastUsed, KeepWindow, Popups, WheelTabs, ClickMute, TabSize, HideCross, DoubleClose, DropGroup, AutoGroup, Traces, AskClose,
     /// Not kept itself: fills in `Freeze` and `Close`.
     Saver,
     Freeze, Close, Minimised, Trim, Battery, Limit, Game,
@@ -183,7 +183,7 @@ const fn row(set: Setting, key: &'static str, start: usize, group: Group, name: 
 }
 
 /// In the order of `Setting`, which is also the order inside a group.
-pub const TABLE: [Info; 109] = [
+pub const TABLE: [Info; 110] = [
     row(Engine, "engine", 0, G::Engine, "Search engine", "For words typed in the address bar", "google duckduckgo bing startpage", Pick(ENGINE_NAMES)),
     row(PrivateEngine, "privateengine", 0, G::Engine, "Search engine in private windows", "The first choice uses the same one", "incognito", Pick(&["Same as normal", "DuckDuckGo", "Brave Search", "Startpage"])),
     row(Restore, "restore", 1, G::Start, "Reopen tabs at start", "They load when you click them", "session last time continue", Switch),
@@ -237,6 +237,7 @@ pub const TABLE: [Info; 109] = [
     row(Next, "next", 0, G::NewTabs, "Open new tabs next to this one", "Off opens them at the end", "position", Switch),
     row(OutNext, "outnext", 0, G::NewTabs, "Links from programs open here", "Next to this tab instead of at the end", "position", Switch),
     row(Jump, "jump", 0, G::NewTabs, "Go to new tabs at once", "Also when a link opens in the background", "switch stay foreground", Switch),
+    row(Behind, "behind", 0, G::NewTabs, "Always open links in background tabs", "Ctrl+Shift+click still goes to the tab", "stay page switch new middle click", Switch),
     row(Twitch, "twitch", 1, G::Sound, "Wait for Twitch streams", "Plays the sound when a channel goes live", "", Switch),
     row(Autoplay, "autoplay", 0, G::Sound, "Stop videos from starting alone", "They play when you click them", "autoplay sound", Switch),
     row(AutoPip, "autopip", 0, G::Sound, "Small video when I leave its tab", "It goes back when you return", "picture in picture automatic", Switch),

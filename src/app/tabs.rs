@@ -45,7 +45,7 @@ impl App {
         self.tabs.insert(at, Tab {
             id, kind, view: View::None, url, title: String::new(), name: String::new(), icon: HICON::default(), loading: false, can_back: false, can_forward: false,
             last_used: Instant::now(), suspended: false, unsaved: false, typed: Typed::Nothing, closing: false, opener: 0, trail: vec![], scroll: 0,
-            visited: String::new(), waiting: false, player: false, volume: 0.5, sound: Volume::default(), site_muted: false, jar: 0, pinned: false, group,
+            coming: String::new(), visited: String::new(), waiting: false, player: false, volume: 0.5, sound: Volume::default(), site_muted: false, jar: 0, pinned: false, group,
             zoom: 1., speed: 1., insecure: None, picking: false, offers: (false, false), live: None, original: None, ahead: None, section: 0,
         });
         self.open_slide(places, id);
@@ -578,8 +578,8 @@ impl App {
                     self.apply_sound(id);
                 }
                 match how {
-                    How::Back | How::End if self.on(Setting::Jump) => self.select_new(id),
-                    How::Tab => self.select_new(id),
+                    How::Back | How::End if self.on(Setting::Jump) => self.select_id(id),
+                    How::Tab => self.select_id(id),
                     How::Side => self.pair_up(from, id),
                     _ => {
                         if self.tab(id).is_some_and(|t| matches!(t.view, View::None)) {
@@ -644,20 +644,28 @@ impl App {
         }
     }
 
+    /// For what a page opens.
+    pub(super) fn stays_behind(&self, how: How) -> bool {
+        how != How::Tab && (self.on(Setting::Behind) || !self.on(Setting::Jump))
+    }
+
     /// A tab for what a page in this window or another one opens.
     pub(super) fn adopt(&mut self, popup: Popup, how: How) {
         let from = popup.opener;
-        // the address shows once the page is really there: until then its opener can write into it
+        // the page has no address until it is really there: before that its opener can write into it
         let id = self.add_from(from, String::new(), how);
         if let Some(t) = self.tab(id) {
             t.title = host(&popup.url).trim_start_matches("www.").to_string(); // it can take a while before the page has a name
+            if popup.url.starts_with("http") {
+                t.coming = popup.url.clone();
+            }
             t.jar = popup.jar; // the engine only takes a page with the same cookies as its opener
         }
         self.start_page(id, Some(popup));
-        if how != How::Tab && !self.on(Setting::Jump) {
+        if self.stays_behind(how) {
             self.repaint();
         } else {
-            self.select_new(id);
+            self.select_id(id);
         }
     }
 
@@ -702,7 +710,7 @@ impl App {
         if kind == Kind::Web || self.tabs.is_empty() || empty {
             let at = if self.on(Setting::OutNext) && !first { self.active + 1 } else { self.tabs.len() };
             let id = self.add_tab(at, kind, url.unwrap_or_default());
-            self.select_new(id);
+            self.select_id(id);
         }
         self.come_forward();
     }
@@ -722,7 +730,8 @@ impl App {
             t.view = View::Starting(popup);
             t.loading = true;
         }
-        self.launch(id);
+        // after what is going on now: it takes a moment, and the tab is to be seen before that
+        web::push_for(id, Ev::Launch(id));
     }
 
     /// Start the page for `id`, and the engine first if it isn't running.

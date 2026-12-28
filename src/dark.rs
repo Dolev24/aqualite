@@ -2,7 +2,7 @@
 //! is what its background page does: it keeps the choices, in the same form, and tells each page which theme it gets and
 //! which of the many fixes are for that website. What the sliders do to pages that keep their own colours, and vibrance
 //! everywhere, needs none of that code: it is one filter over the page (`Prefs::cover`), and nothing while nothing is changed.
-use crate::{store::{not_saved, read_file, save_file, unread}, frames::{push, push_others}, app::Ev, web::{Options, Page, Script, TOKEN, at_home, is_panel, option, text}};
+use crate::{store::{not_saved, read_file, save_file, unread}, frames::{push, push_others}, app::Ev, web::{Options, Page, Script, TOKEN, at_home, flag, is_panel, option, text}};
 use serde_json::{Value, json};
 use std::{cell::{Cell, RefCell}, collections::HashSet, path::{Path, PathBuf}, sync::LazyLock};
 use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler, Microsoft::Web::WebView2::Win32::*};
@@ -34,7 +34,7 @@ pub struct Dark {
     mode: Cell<u8>,
     /// It has a dark theme of its own, so it is left alone.
     pub own: Cell<bool>,
-    /// It has something to draw. A page that never had anything stands on the colour of the theme instead of white.
+    /// It has something to draw. A page that never had anything stands on the colour of the window instead of white.
     drawn: Cell<bool>,
     /// It has got a page of its own. Before that the engine shows white, whatever colour it was given.
     there: Cell<bool>,
@@ -807,7 +807,19 @@ impl Page {
         self.dark.cover.replace(self.dark.kept.borrow().clone());
         self.cover(None);
         self.watch();
+        if !self.dark.drawn.get() {
+            let id = self.id;
+            call(&self.wv, w!("Runtime.evaluate"), json!({ "expression": "new Promise(r=>setTimeout(r,100))", "awaitPromise": true }), move |_| push(Ev::Recolour(id)));
+        }
         !self.is_blank() && self.arrive()
+    }
+
+    /// On a busy PC the engine can lose the colour when another website takes over an empty page.
+    pub fn recolour(&self) {
+        if !self.dark.drawn.get() {
+            self.stand_on(option(|o| o.bar) ^ 1); // the same colour again would do nothing
+            self.backdrop();
+        }
     }
 
     /// Report `Ev::Drawn` when it has drawn words or a picture: some websites, such as Kick, have only a colour first.
@@ -827,10 +839,6 @@ impl Page {
         matches!(&*self.address(), "" | "about:blank")
     }
 
-    pub fn is_drawn(&self) -> bool {
-        self.dark.drawn.get()
-    }
-
     /// It can be shown.
     pub fn is_there(&self) -> bool {
         self.dark.there.get()
@@ -842,11 +850,28 @@ impl Page {
     }
 
     /// From now on a page without a colour of its own is white, as it expects.
-    pub fn drawn(&self) {
-        self.arrive();
+    /// Says whether it couldn't be shown before.
+    pub fn drawn(&self) -> bool {
         if !self.dark.drawn.replace(true) {
             self.backdrop();
         }
+        self.arrive()
+    }
+
+    /// It has loaded: it draws within a moment, or has nothing to draw.
+    pub fn settle(&self) {
+        if self.dark.drawn.get() {
+            return;
+        }
+        let id = self.id;
+        if self.scripts_off() {
+            return push(Ev::Drawn(id)); // no clock runs there
+        }
+        call(&self.wv, w!("Runtime.evaluate"), json!({ "expression": "new Promise(r=>setTimeout(r,150))", "awaitPromise": true }), move |v| if v["result"].is_object() { push(Ev::Drawn(id)) });
+    }
+
+    fn scripts_off(&self) -> bool {
+        unsafe { self.wv.Settings() }.is_ok_and(|s| !flag(|b| unsafe { s.IsScriptEnabled(b) }))
     }
 
     /// Other colours for as long as a slider moves. The engine draws them when it gets to it, and leaves out what came in between.
@@ -900,13 +925,13 @@ impl Page {
     pub fn backdrop_for(&self, url: &str) {
         self.cover_at(url, None);
         let dark = self.is_dark(url) || self.dark.on.get() && with(|p| p.may_be_native_dark(url));
-        // into an empty page its opener can write
-        let waits = !self.dark.drawn.get() && !matches!(url, "" | "about:blank") && !is_panel(self.id) && option(|o| o.dark);
-        self.stand_on(waits || !self.dark.peek.get() && dark && with(|p| p.theme(url)["mode"] == 1));
+        let waits = !self.dark.drawn.get() && !is_panel(self.id);
+        self.stand_on(if waits { option(|o| o.bar) } else if !self.dark.peek.get() && dark && with(|p| p.theme(url)["mode"] == 1) { 0x181a1b } else { 0xffffff });
     }
 
-    fn stand_on(&self, dark: bool) {
-        let color = if dark { COREWEBVIEW2_COLOR { A: 0xff, R: 0x18, G: 0x1a, B: 0x1b } } else { COREWEBVIEW2_COLOR { A: 0xff, R: 0xff, G: 0xff, B: 0xff } };
+    fn stand_on(&self, rgb: u32) {
+        let [_, r, g, b] = rgb.to_be_bytes();
+        let color = COREWEBVIEW2_COLOR { A: 0xff, R: r, G: g, B: b };
         if let Ok(c) = self.ctrl.cast::<ICoreWebView2Controller2>() {
             let _ = unsafe { c.SetDefaultBackgroundColor(color) };
         }

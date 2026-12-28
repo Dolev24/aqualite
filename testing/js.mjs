@@ -1,4 +1,5 @@
-// node js.mjs port address-start code   (code "type:words" types them as if with the keyboard, "right:x,y" is a right click, "move:x,y" puts the mouse there)
+// node js.mjs port address-start code   (code "type:words" types them as if with the keyboard, "right:x,y" is a right click, "move:x,y" puts the mouse there,
+// "click:x,y,middle,2" is a click of that button, with 2 for Ctrl and 8 for Shift)
 // node js.mjs port   takes [address-start, code] on each line and keeps the connection to the page open
 import { createInterface } from 'node:readline';
 const [port, only, once] = process.argv.slice(2);
@@ -24,6 +25,10 @@ async function run(part, code) {
   const [x, y] = /^(right|move):/.test(code) ? code.split(':')[1].split(',').map(Number) : [];
   if (y && code[0] == 'm') send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
   else if (y) for (const type of ['mousePressed', 'mouseReleased']) send('Input.dispatchMouseEvent', { type, x, y, button: 'right', clickCount: 1 });
+  else if (code.startsWith('click:')) {
+    const [x, y, button, modifiers] = code.slice(6).split(',');
+    for (const type of ['mousePressed', 'mouseReleased']) send('Input.dispatchMouseEvent', { type, x: +x, y: +y, button, modifiers: +modifiers, clickCount: 1 });
+  }
   else if (code.startsWith('type:')) send('Input.insertText', { text: code.slice(5) });
   else send('Runtime.evaluate', { expression: code, userGesture: true, awaitPromise: true, returnByValue: true });
   const result = await got;

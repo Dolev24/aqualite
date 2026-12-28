@@ -454,8 +454,7 @@ impl App {
         }
         let f = RECT { left: left + p(4), top: strip + p(5), right: (right - p(4)).max(left + p(60)), bottom: bar - p(5) };
         out.push((Part::Address, f));
-        // the page in view isn't this site's yet
-        if tab.is_site() && !self.stays() {
+        if tab.is_site() {
             out.push((Part::Site, RECT { left: f.left + p(4), right: f.left + p(if self.warns(tab) { 116 } else { 32 }), top: f.top + p(1), bottom: f.bottom - p(1) }));
         }
         let mut right = f.right - p(6);
@@ -553,13 +552,21 @@ impl App {
         }
         let mut panes: Vec<(u32, RECT)> = vec![];
         if !minimised {
-            let front = self.active;
-            self.active = self.staying().unwrap_or(front);
             panes = self.panes();
-            self.active = front;
         }
-        let stays = self.stays();
-        let front = self.tabs[self.active].id;
+        let there = |t: &Tab| t.page().is_some_and(Page::is_there);
+        let laid: Vec<_> = panes.iter().filter_map(|p| self.tabs.iter().find(|t| t.id == p.0 && t.kind == Kind::Web).map(|t| (p.0, p.1, there(t)))).collect();
+        let before = std::mem::replace(&mut self.laid, laid);
+        let uncovered = self.laid.iter().any(|x| !x.2 && !before.contains(x));
+        if self.laid != before {
+            // Below a page is what was drawn there last, such as the home page, and for one frame that comes up when the page
+            // goes. Painting over it only then is too late.
+            unsafe {
+                let dc = GetDCEx(Some(self.hwnd), None, DCX_CACHE); // also where a page is
+                self.laid.iter().for_each(|x| draw::fill(dc, x.1, self.theme.bar));
+                ReleaseDC(Some(self.hwnd), dc);
+            }
+        }
         // what comes into view first, so that nothing shows through when the others go
         let (seen, rest): (Vec<_>, Vec<_>) = self.tabs.iter_mut().map(|t| (panes.iter().find(|p| p.0 == t.id).map(|p| p.1), t)).partition(|(pane, _)| pane.is_some());
         for (pane, t) in seen.into_iter().chain(rest) {
@@ -576,7 +583,7 @@ impl App {
                 // pages can't start playing while hidden, so one that is there for its sound sits just outside the window
                 let aside = t.player.then_some(RECT { left: -20, top: -20, right: -4, bottom: -11 });
                 // at its full size, so that nothing moves when it is wanted
-                let ahead = (t.ahead.is_some() || stays && t.id == front || pane.is_some() && !p.is_there()).then_some(RECT { left: area.left - area.right - 8, right: -8, ..area });
+                let ahead = (t.ahead.is_some() || pane.is_some() && !p.is_there()).then_some(RECT { left: area.left - area.right - 8, right: -8, ..area });
                 p.show(pane.filter(|_| p.is_there()).or(aside).or(ahead));
             }
         }
@@ -611,6 +618,15 @@ impl App {
         self.place_notice();
         self.set_clock();
         self.repaint();
+        if uncovered {
+            // at once, not when Windows finds the time
+            self.aim_slide();
+            unsafe {
+                let dc = GetDC(Some(self.hwnd));
+                self.paint(dc, self.client());
+                ReleaseDC(Some(self.hwnd), dc);
+            }
+        }
     }
 
     pub(super) fn full_screen(&mut self, on: bool) {
@@ -642,7 +658,7 @@ impl App {
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, style & !frame);
                 let r = mon.rcMonitor;
                 // the page first, so that it never stands small in a large empty window
-                if let Some(p) = self.live().filter(|p| self.beside().is_empty() && !self.stays() && p.is_there()) {
+                if let Some(p) = self.live().filter(|p| self.beside().is_empty() && p.is_there()) {
                     p.show(Some(RECT { left: 0, top: 0, right: r.right - r.left, bottom: r.bottom - r.top }));
                 }
                 let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
@@ -663,15 +679,14 @@ impl App {
 
     /// The address to show; `full` while it is being edited.
     pub(super) fn address(&self, full: bool) -> String {
-        // the page in view isn't this one's yet
-        let Some(t) = self.front().filter(|t| t.is_site() && (full || !self.stays())) else { return String::new() };
-        if let Some(words) = self.words_of(&t.url) {
+        let url = self.front().map_or("", Tab::shown);
+        if let Some(words) = self.words_of(url) {
             return words;
         }
-        let short = pages::short(&t.url);
+        let short = pages::short(url);
         // only what can be typed back to get the same page
-        if full || self.on(Setting::FullAddress) || !t.url.starts_with("https://") || resolve(short, "").is_none_or(|u| u.trim_end_matches('/') != t.url.trim_end_matches('/')) {
-            return t.url.clone();
+        if full || self.on(Setting::FullAddress) || !url.starts_with("https://") || resolve(short, "").is_none_or(|u| u.trim_end_matches('/') != url.trim_end_matches('/')) {
+            return url.into();
         }
         short.into()
     }
@@ -745,7 +760,7 @@ impl App {
             (Some(p), Kind::Web) => return p.focus(),
             _ if t.kind.hint().is_some() => self.find,
             _ if !self.rows.is_empty() && self.shows_list() => self.list,
-            (_, Kind::Web) => return,
+            (_, Kind::Web) => self.hwnd, // its page takes it once that is there, unless the address bar has it by then
             _ => self.edit,
         };
         // a window that is behind another one must not take the keyboard from it

@@ -129,7 +129,7 @@ impl App {
     /// The address when it isn't being edited: the name of the site stands out from the rest.
     fn draw_site(&self, h: HWND, dc: HDC) {
         let text = window_text(h);
-        let Some(site) = self.front().filter(|t| t.is_site()).map(|t| host(&t.url).trim_start_matches("www.")).filter(|s| !s.is_empty()) else { return };
+        let Some(site) = self.front().map(|t| host(t.shown()).trim_start_matches("www.")).filter(|s| !s.is_empty()) else { return };
         let Some(at) = text.find(site).filter(|_| !text.contains(' ')) else { return };
         unsafe {
             let mut r = RECT::default();
@@ -474,7 +474,7 @@ impl App {
                     ring(dc, r, round, p(2), th.accent_text);
                 }
                 if !tab.is_site() {
-                    self.icon(dc, icons::SEARCH, th.dim, RECT { left: r.left + p(4), right: r.left + p(32), ..r });
+                    self.icon(dc, if tab.shown().is_empty() { icons::SEARCH } else { icons::SLIDERS }, th.dim, RECT { left: r.left + p(4), right: r.left + p(32), ..r });
                 }
             }
             Part::Site => {

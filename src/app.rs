@@ -23,7 +23,6 @@ mod privacy;
 mod scroll;
 mod several;
 mod split;
-mod stay;
 mod site;
 mod slide;
 mod tabs;
@@ -50,7 +49,7 @@ pub use theme::{AS_WINDOWS, Colour, HUES, OWN_ACCENT, THEMES, read_colour};
 pub use volume::Input;
 
 use crate::{
-    TIMER_CLOCK, TIMER_KEY, TIMER_LEAVE, TIMER_NOTICE, TIMER_AHEAD, TIMER_PEEK, TIMER_SCROLL, TIMER_SLIDE, TIMER_STAY, WM_MENU, ask::{Ask, ask, tell}, check_channels, commands::{Needs, command, hint}, ext::{self, Installed}, fetch_extension,
+    TIMER_CLOCK, TIMER_KEY, TIMER_LEAVE, TIMER_NOTICE, TIMER_AHEAD, TIMER_PEEK, TIMER_SCROLL, TIMER_SLIDE, WM_MENU, ask::{Ask, ask, tell}, check_channels, commands::{Needs, command, hint}, ext::{self, Installed}, fetch_extension,
     settings::{SAVERS, SECTIONS, Setting, TABLE, ZOOMS}, commands, frames, shield, sites, store::{self, Entry, LATER, Store, host, resolve}, system, tools, twitch, update, web::{self, Asking, Page, Permit, Popup, Process, is_panel},
 };
 use dark::DarkMenu;
@@ -318,6 +317,14 @@ pub enum Ev {
     Drawn(u32),
     /// It asks for something, so it has to be seen: a name and a password.
     ShowNow(u32),
+    /// The page in this tab has been there for a moment.
+    Recolour(u32),
+    /// Not for the empty page that a pop-up is first.
+    Loaded(u32),
+    /// Make the page of this tab.
+    Launch(u32),
+    /// The address bar or the search box had to be drawn while this was busy.
+    PaintEdit(HWND),
     /// A page that is being translated wants these texts.
     LiveTexts(u32, String),
     /// Whether it is the language of the page, and which.
@@ -398,8 +405,6 @@ pub enum Ev {
     Undo,
     /// Time to look whether what is being typed can load already.
     Ahead,
-    /// The page before has been in view long enough.
-    StayOver,
     Started, Close, Tick, Layout, Moved, Focus, Theme, Repaint, SleepCheck, Shutdown, Leave,
 }
 
@@ -410,7 +415,7 @@ impl Ev {
             Ev::PageReady(id, _) | Ev::Loading(id, _) | Ev::Instead(id, ..) | Ev::NewDocument(id) | Ev::Dark(id, _) | Ev::Kept(id) | Ev::Visited(id) | Ev::Failed(id, _) | Ev::Url(id, _) | Ev::Title(id, _) | Ev::CanMove(id, ..)
             | Ev::Icon(id, ..) | Ev::Zoomed(id, _) | Ev::Blocked(id) | Ev::CloseTab(id) | Ev::CloseAnyway(id) | Ev::FullScreen(id, _) | Ev::Download(id, ..) | Ev::Idle(id, ..) | Ev::Frozen(id)
             | Ev::Typed(id, _) | Ev::PopupRefused(id) | Ev::OfferKey(id, _) | Ev::KeyUsed(id, _) | Ev::PageFocus(id) | Ev::Volume(id, _) | Ev::Sound(Input::Playing(id, _) | Input::Limited(id, _) | Input::Set(id, _) | Input::Slide(id, _))
-            | Ev::Answer(id, ..) | Ev::HidePart(id, ..) | Ev::Copied(id) | Ev::TranslationShown(id, ..) | Ev::TranslateAs(id, _) | Ev::Translated(id, _) | Ev::Parsed(id) | Ev::Drawn(id) | Ev::ShowNow(id) | Ev::LiveTexts(id, _) | Ev::LiveOff(id) | Ev::Gesture(id, ..) | Ev::Popup(Popup { opener: id, .. }, _) => Some(*id),
+            | Ev::Answer(id, ..) | Ev::HidePart(id, ..) | Ev::Copied(id) | Ev::TranslationShown(id, ..) | Ev::TranslateAs(id, _) | Ev::Translated(id, _) | Ev::Parsed(id) | Ev::Drawn(id) | Ev::ShowNow(id) | Ev::Loaded(id) | Ev::Recolour(id) | Ev::LiveTexts(id, _) | Ev::LiveOff(id) | Ev::Gesture(id, ..) | Ev::Popup(Popup { opener: id, .. }, _) => Some(*id),
             _ => None,
         }
     }
@@ -522,6 +527,8 @@ struct Tab {
     trail: Vec<String>,
     /// How far down the page was when it was unloaded.
     scroll: i64,
+    /// Where a tab goes that a page opened. Only to be shown, and only until its page is there: the opener can write into that one before.
+    coming: String,
     /// The address that was written into the history last.
     visited: String,
     /// A Twitch channel that was offline since the user last looked at this tab.
@@ -594,6 +601,17 @@ impl Tab {
     /// A website that can be opened again by its address.
     fn is_site(&self) -> bool {
         self.kind == Kind::Web && !self.url.is_empty() && self.url != "about:blank"
+    }
+
+    /// The address to show: before its page is there, the one it goes to.
+    fn shown(&self) -> &str {
+        if self.is_site() {
+            &self.url
+        } else if self.kind == Kind::Web && !self.page().is_some_and(Page::is_there) {
+            &self.coming
+        } else {
+            ""
+        }
     }
 
     fn asleep(&self) -> bool {
@@ -691,7 +709,8 @@ pub struct App {
     ahead_want: RefCell<Option<String>>,
     /// One transient off-screen page preloading a bookmark or typed address over an active web tab.
     scout: Option<ahead::Scout>,
-    stay: Option<stay::Stay>,
+    /// The panes for websites as they were laid out last: tab, place, whether its page is there.
+    laid: Vec<(u32, RECT, bool)>,
     /// Suggestions under the address bar.
     pub drop: HWND,
     /// Tells what has been done, at the bottom of the window, for a few seconds.
@@ -873,7 +892,7 @@ impl App {
         store.trim_history(now());
         let mut app = Self {
             hwnd: w.hwnd, edit: w.edit, find: w.find, list: w.list, scroll_bar: w.scroll_bar, drop: w.drop, notice: w.notice, panel_box: w.panel_box, tip: w.tip,
-            scroll: Scroll::default(), pull: None, rects: vec![], room: 0, mouse: POINT::default(), aim: None, ahead_want: RefCell::new(None), scout: None, stay: None, news: String::new(), news_button: None, undo: None,
+            scroll: Scroll::default(), pull: None, rects: vec![], room: 0, mouse: POINT::default(), aim: None, ahead_want: RefCell::new(None), scout: None, laid: vec![], news: String::new(), news_button: None, undo: None,
             closed: if private { vec![] } else { store.read("closed.txt") }, notes: if private { vec![] } else { store.read("notes.txt") }, downs: Down::shared(&store),
             store, dir, bare, gone: false, desk: 0, parked: false, backdrop: Default::default(), asked: String::new(), asking: false, engine_words: Default::default(), peeking: false, side_open: false, name: String::new(), applied: Cell::new(0), picked: vec![], drag: None, drop_state: Default::default(), unread: Cell::new(0), engine_fault: String::new(), tabs: vec![], groups: vec![], active: 0, pair: None, first_tab: Cell::new(0), follow: Cell::new(true),
             panel: View::None, panel_id: web::PANELS + next_id(), panel_shown: false, panel_of: None, jobs: vec![], panel_jar: 0, translating: None, engine: live::Engine::new(), fetching_page: false, fetching: false, clearing: 0, rows: vec![], drops: vec![], update: None, offered: None, bar_widths: vec![], menu: None, hover: None, focus: None, restore: None,
@@ -936,9 +955,9 @@ impl App {
         crate::cursor::choose(cursor);
         let version = web::set_options(web::Options {
             private: self.store.private, passwords: on(Setting::Passwords), forms: on(Setting::Forms), gpc: on(Setting::Gpc), no_autoplay: on(Setting::Autoplay), underline: on(Setting::Underline),
-            gestures: on(Setting::Gestures), letters: on(Setting::Letters), outline: on(Setting::Outline), json: on(Setting::Json), guard: on(Setting::Guard), slash: on(Setting::Slash), font: self.setting(Setting::PageFont), grey: on(Setting::Grey), cursor: crate::cursor::for_pages(cursor), hops: on(Setting::Hops), blend: on(Setting::Blend), site_keys: on(Setting::SiteKeys), mail: self.store.settings.get(Setting::Mail), https: on(Setting::Https), clean: on(Setting::CleanLinks), ahead: on(Setting::Ahead) && !self.store.private, notify: on(Setting::Notify), dev_tools: on(Setting::DevTools),
+            gestures: on(Setting::Gestures), letters: on(Setting::Letters), outline: on(Setting::Outline), json: on(Setting::Json), guard: on(Setting::Guard), slash: on(Setting::Slash), font: self.setting(Setting::PageFont), grey: on(Setting::Grey), cursor: crate::cursor::for_pages(cursor), hops: on(Setting::Hops), blend: on(Setting::Blend), site_keys: on(Setting::SiteKeys), mail: self.store.settings.get(Setting::Mail), https: on(Setting::Https), clean: on(Setting::CleanLinks), behind: on(Setting::Behind), ahead: on(Setting::Ahead) && !self.store.private, notify: on(Setting::Notify), dev_tools: on(Setting::DevTools),
             ask_save: on(Setting::AskSave), darken: self.darkens(), dark_version: crate::dark::with(|p| p.version), trim: on(Setting::Trim), tracking: self.store.settings.get(Setting::Tracking),
-            dark: match self.store.settings.get(Setting::PageLook) { 1 => false, 2 => true, _ => self.theme.dark },
+            bar: self.theme.bar, dark: match self.store.settings.get(Setting::PageLook) { 1 => false, 2 => true, _ => self.theme.dark },
             downloads: self.store.text("downloads").into(), engine: self.store.engine().0.into(),
         });
         if self.applied.replace(version) != version {
@@ -1043,7 +1062,6 @@ impl App {
     }
 
     pub fn handle(&mut self, ev: Ev) {
-
         if self.gone && !matches!(ev, Ev::Leave) {
             // a page can still come up in a window that has just lost all its tabs
             if let Ev::PageReady(_, Ok(p)) = ev {
@@ -1088,6 +1106,8 @@ impl App {
             },
             Ev::Do(a) => self.act(a),
             Ev::Env(res) => self.env_ready(res),
+            Ev::Launch(id) if self.tab(id).is_some_and(|t| matches!(t.view, View::Starting(_))) => self.launch(id),
+            Ev::Launch(_) => {}
             Ev::PageReady(id, res) => self.page_ready(id, res),
             Ev::Loading(id, on) => {
                 if let Some(s) = self.scout.as_mut().filter(|s| s.id == id) {
@@ -1100,12 +1120,17 @@ impl App {
                 if let Some(t) = self.tab(id) {
                     t.loading = on;
                 }
-                // a pop-up is an empty page first
-                let blank = self.tab(id).and_then(|t| t.page()).is_some_and(Page::is_blank);
-                if !blank && !self.stay_on(id, on) && !on {
-                    self.drawn(id); // one that is out of sight doesn't draw
-                }
                 self.repaint();
+            }
+            Ev::Recolour(id) => {
+                if let Some(p) = self.tab(id).and_then(|t| t.page()) {
+                    p.recolour();
+                }
+            }
+            Ev::Loaded(id) => {
+                if let Some(p) = self.tab(id).and_then(|t| t.page()) {
+                    p.settle(); // it can have nothing to draw
+                }
             }
             Ev::Instead(id, from, to) => {
                 if let Some(p) = self.scout.as_ref().filter(|s| s.id == id).and_then(ahead::Scout::page) {
@@ -1122,7 +1147,7 @@ impl App {
                 if let Some(t) = self.tab(id) {
                     (t.typed, t.closing, t.picking, t.speed, t.offers) = (Typed::Nothing, false, false, 1., (false, false));
                     let came = t.page().is_some_and(Page::new_document);
-                    if came && self.in_view(id) && !self.stays() {
+                    if came && self.in_view(id) {
                         self.layout();
                     }
                 }
@@ -1269,11 +1294,11 @@ impl App {
             Ev::Elsewhere(_, url, _) if self.bare => self.open_at(url, How::Tab),
             Ev::Elsewhere(from, url, how) => {
                 let id = self.add_from(from, url, how);
-                if how != How::Tab && !self.on(Setting::Jump) {
+                if self.stays_behind(how) {
                     self.start_page(id, None);
                     self.layout();
                 } else {
-                    self.select_new(id);
+                    self.select_id(id);
                 }
             }
             // it asked for a small window of its own
@@ -1310,7 +1335,11 @@ impl App {
             }
             Ev::Download(id, op, asking) => {
                 self.download_started(id, op, asking);
-                self.stay_for_file(id);
+                // a tab that was only made for this file closes with it: back to the page with the link
+                let from = self.tab(id).filter(|t| !t.page().is_some_and(Page::is_there)).map(|t| t.opener);
+                if let Some(from) = from.filter(|_| self.is_active(id)) {
+                    self.select_id(from);
+                }
             }
             Ev::DownloadNews(n) => self.download_news(n),
             Ev::SaveTo(n, to) => self.download_place(n, to),
@@ -1446,7 +1475,6 @@ impl App {
                 self.soon_ahead();
             }
             Ev::Ahead => self.look_ahead(),
-            Ev::StayOver => self.stay_over(),
             Ev::Recents if self.drops.is_empty() => self.recents(),
             Ev::Recents => {}
             Ev::HideDrops => self.hide_drops(),
@@ -1746,7 +1774,7 @@ impl App {
             Ev::Translated(id, answer) if id == self.engine.id => self.live_answer(&answer),
             Ev::Parsed(id) => self.live_next(id),
             Ev::Drawn(id) => self.drawn(id),
-            Ev::ShowNow(id) => self.show_now(id),
+            Ev::ShowNow(id) => self.arrived(id, Page::arrive),
             Ev::LiveTexts(id, word) => self.live_texts(id, &word),
             Ev::LiveAs(page, lang) => self.live_as(page, lang),
             Ev::LiveAlways(lang) => self.live_always(lang),
@@ -1917,6 +1945,7 @@ impl App {
                 self.load_theme();
                 self.sync_pages(); // the accent of Windows may be another one
             }
+            Ev::PaintEdit(h) => drop(unsafe { InvalidateRect(Some(h), None, false) }),
             Ev::Repaint => {
                 self.repaint();
                 let _ = unsafe { InvalidateRect(Some(self.list), None, false) };

@@ -130,7 +130,6 @@ A copy you build yourself looks for updates here too, and would be replaced by t
 | `src/app/privacy.rs`, `extra.rs`, `bar.rs` | Cookies page, safety check and locking; smaller tools; the address bar |
 | `src/app/ahead.rs` | Starting the engine, and loading a site, before it is asked for |
 | `src/app/drop.rs`, `access.rs`, `webapps.rs` | What is dropped on the window, screen readers, the list of site apps |
-| `src/app/stay.rs` | The page in view staying until the page of a new tab can be seen |
 | `src/app/slide.rs` | The tabs making room when one is opened, and moving into the gap when one is closed |
 | `src/app/scroll.rs` | Scrolling and keyboard movement in those pages |
 | `src/app/library.rs` | Downloads, notes, undo, import, backup, clearing |

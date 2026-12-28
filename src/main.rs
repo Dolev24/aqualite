@@ -59,7 +59,6 @@ pub const TIMER_LEAVE: usize = 9;
 pub const TIMER_PEEK: usize = 10;
 pub const TIMER_AHEAD: usize = 13;
 pub const TIMER_SLIDE: usize = 14;
-pub const TIMER_STAY: usize = 15;
 
 /// What every window of this program has in common.
 struct Setup {
@@ -350,7 +349,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_TIMER if wp.0 == TIMER_KEY => push(Ev::KeyTimeout),
             WM_TIMER if wp.0 == TIMER_PEEK => push(Ev::Peek),
             WM_TIMER if wp.0 == TIMER_AHEAD => push(Ev::Ahead),
-            WM_TIMER if wp.0 == TIMER_STAY => push(Ev::StayOver),
             WM_TIMER if wp.0 == TIMER_LEAVE => push(Ev::Leave),
             WM_COPYDATA => {
                 // a second copy was started with a link: open it here
@@ -438,6 +436,12 @@ extern "system" fn drop_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: us
 /// The box draws itself on a picture, which then goes to the screen in one go.
 unsafe fn paint_edit(hwnd: HWND) -> LRESULT {
     unsafe {
+        if read_at(top(hwnd), |_| ()).is_none() {
+            // `App` is busy, and Windows would pick white: what stands there stays until it is free
+            let _ = ValidateRect(Some(hwnd), None);
+            push_to(top(hwnd), Ev::PaintEdit(hwnd));
+            return LRESULT(0);
+        }
         let (mut ps, mut r) = (PAINTSTRUCT::default(), RECT::default());
         let screen = BeginPaint(hwnd, &mut ps);
         let _ = GetClientRect(hwnd, &mut r);

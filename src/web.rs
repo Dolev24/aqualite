@@ -40,7 +40,9 @@ new MutationObserver(name).observe(document,{childList:true,subtree:true})})()"#
 const REPORTS: &str = r#"(()=>{const say=t=>window.chrome?.webview?.postMessage(t);let told;
 addEventListener('input',e=>{if(!e.isTrusted)return;const w=window!=top||e.composedPath()[0]!=e.target?'typed-deep':'typed';if(told!=w&&told!='typed-deep')say(told=w)},true);
 addEventListener('keydown',e=>{if(e.isTrusted&&e.ctrlKey&&!e.repeat)setTimeout(()=>say(e.defaultPrevented||e.cancelBubble?'used':'unused'))});
-addEventListener('pageshow',e=>{if(!e.persisted)return;if(told)say(told);if(window==top)say('kept')})})()"#;
+addEventListener('pageshow',e=>{if(!e.persisted)return;if(told)say(told);if(window==top)say('kept')});
+let last;for(const n of['pointerdown','click','auxclick','keydown'])addEventListener(n,e=>{const key=n=='keydown';if(!e.isTrusted||key&&/^(Control|Shift|Alt|Meta)$/.test(e.key))return;
+const how=e.button==1?'middle':e.ctrlKey&&(!key||e.key=='Enter')?e.shiftKey?'both':'ctrl':'plain';if(n=='pointerdown'||e.key=='Enter'||how!=last)say('click-'+(last=how))},true)})()"#;
 
 /// Refuse pop-ups nobody clicked for before they reach WebView2: while it handles one, requests already
 /// under way ignore our "blocked" answer and ads get through. The first word is the list of sites that may.
@@ -155,6 +157,8 @@ pub struct Options {
     pub mail: usize,
     pub https: bool,
     pub clean: bool,
+    /// Links that open a tab leave the user where they are.
+    pub behind: bool,
     /// Fetch what the mouse rests on.
     pub ahead: bool,
     pub notify: bool,
@@ -172,6 +176,8 @@ pub struct Options {
     pub tracking: usize,
     /// For sites that have both.
     pub dark: bool,
+    /// The colour of the window, for a page that has nothing to draw yet.
+    pub bar: u32,
     /// Where files go; empty for Windows' own folder.
     pub downloads: String,
     /// Name of the search engine, for the right-click menu.
@@ -597,10 +603,26 @@ thread_local! {
     static HUSH: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Click { Plain, Middle, Ctrl, CtrlShift }
+
+thread_local! {
+    /// The last click in a page, for what that page opens because of it.
+    static CLICK: Cell<Option<(u32, Click, std::time::Instant)>> = const { Cell::new(None) };
+}
+
+/// How long a page may take to open something after a click.
+const CLICK_MOST: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// A word from `REPORTS` or `prefs`.
 fn heard(id: u32, word: &str) {
+    let clicked = |c| CLICK.set(Some((id, c, std::time::Instant::now())));
     match word {
         "copied" => push(Ev::Copied(id)),
+        "click-plain" => clicked(Click::Plain),
+        "click-middle" => clicked(Click::Middle),
+        "click-ctrl" => clicked(Click::Ctrl),
+        "click-both" => clicked(Click::CtrlShift),
         "find" => push(Ev::Gesture(id, Action::Find, Setting::Slash)),
         "gesture-left" => push(Ev::Gesture(id, Action::Back, Setting::Gestures)),
         "gesture-right" => push(Ev::Gesture(id, Action::Forward, Setting::Gestures)),
@@ -836,6 +858,7 @@ impl Page {
             wv.add_ContentLoading(&ContentLoadingEventHandler::create(Box::new(move |wv, _| {
                 let Some(wv) = wv else { return Ok(()) };
                 push(Ev::NewDocument(id));
+                GetAsyncKeyState(VK_MBUTTON.0 as i32); // a middle click before this page is none of its business
                 shield::shown(&wv, id);
                 Ok(())
             })), &mut t)?;
@@ -867,6 +890,9 @@ impl Page {
                 if let Some(wv) = wv {
                     let url = text(|p| wv.Source(p));
                     shield::with(|s| s.page_url(id, url.clone()));
+                    if !matches!(&*url, "" | "about:blank") {
+                        push(Ev::Loaded(id)); // asked here: by the time this is handled another page can be on its way
+                    }
                     push(Ev::Url(id, url));
                 }
                 if ok {
@@ -914,15 +940,25 @@ impl Page {
                 // only in a test build: a middle click while this file is there
                 #[cfg(debug_assertions)]
                 let held = |k| held(k) || std::env::var_os("AQUALITE_MIDDLE").is_some_and(|f| Path::new(&f).exists());
-                let how = if held(VK_MBUTTON) { How::End } else if GetKeyState(VK_CONTROL.0 as i32) < 0 { How::Back } else { How::Tab };
-                let background = how != How::Tab;
+                // The page says which click it was. Windows only knows whether a button was pressed at any time since it was last asked,
+                // and an old middle click then counted for the next link. It is for pages without scripts, like a PDF.
+                let click = CLICK.get().filter(|c| c.0 == id && c.2.elapsed() < CLICK_MOST).map_or_else(
+                    || if held(VK_MBUTTON) { Click::Middle } else if GetKeyState(VK_CONTROL.0 as i32) < 0 { Click::Ctrl } else { Click::Plain }, |c| c.1);
+                let (plain, behind) = (click == Click::Plain, option(|o| o.behind));
                 let deferral = args.GetDeferral()?;
-                let size = args.WindowFeatures().ok().filter(|f| !background && flag(|b| f.HasSize(b))).map(|f| {
+                let size = args.WindowFeatures().ok().filter(|f| plain && flag(|b| f.HasSize(b))).map(|f| {
                     let one = |get: &dyn Fn(*mut u32) -> Result<()>| { let mut v = 0; if get(&mut v).is_ok() { v as i32 } else { 0 } };
                     let placed = flag(|b| f.HasPosition(b));
                     [if placed { one(&|v| f.Left(v)) } else { -1 }, if placed { one(&|v| f.Top(v)) } else { -1 }, one(&|v| f.Width(v)), one(&|v| f.Height(v))]
                 });
-                let full = size.is_none() && !background && GetKeyState(VK_SHIFT.0 as i32) < 0;
+                let full = size.is_none() && plain && GetKeyState(VK_SHIFT.0 as i32) < 0;
+                let how = match click {
+                    Click::Middle => How::End,
+                    Click::CtrlShift if behind => How::Tab,
+                    Click::Ctrl | Click::CtrlShift => How::Back,
+                    Click::Plain if behind && size.is_none() && !full => How::Back,
+                    Click::Plain => How::Tab,
+                };
                 push(Ev::Popup(Popup { opener: id, jar, url, size, full, args, deferral }, how));
                 Ok(())
             })), &mut t)?;
@@ -1072,7 +1108,9 @@ impl Page {
             if let Some(url) = &link {
                 for (label, how) in [("Open link in new tab", How::Back), ("Open link in private window", How::Private), ("Open link side by side", How::Side)] {
                     if how != How::Private || !private {
-                        add(label, Ev::OpenAt(url.clone(), how));
+                        // not `OpenAt`, which "Go to new tabs at once" brings to the front
+                        let behind = how == How::Back && option(|o| o.behind);
+                        add(label, if behind { Ev::Elsewhere(id, url.clone(), how) } else { Ev::OpenAt(url.clone(), how) });
                     }
                 }
                 let name = text(|p| on.LinkText(p));

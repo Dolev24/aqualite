@@ -11,7 +11,7 @@ import window as w
 from PIL import Image
 
 BUSY = 3  # seconds
-LATE = 7  # longer than the page before stays in view
+LATE = 2
 asked = []
 
 
@@ -100,14 +100,14 @@ def colour():
         assert until(lambda: w.js(here + '/links', 'document.readyState') == '"complete"'), 'the first page never came'
         w.js(here + '/links', f"l.href='{there}/late';l.click()")
         assert until(lambda: '/styles' in asked), 'no new page'
-        time.sleep(LATE - 1)
+        time.sleep(LATE / 2)
         seen = [corner()]
         time.sleep(2)
         seen.append(corner())
     except BaseException:
         p.kill()
         raise
-    ok = seen == ['181a1b', 'ffffff']
+    ok = seen == ['1d1e22', 'ffffff']
     print('ok   ' if ok else 'WRONG', f'the colour of a page without one: {seen[0]} before its styles, {seen[1]} after', flush=True)
     return w.stop(p) == 0 and ok
 
