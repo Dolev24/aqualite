@@ -85,11 +85,13 @@ pub fn show_menu(hwnd: HWND) {
         for r in rows.iter().filter(|r| !r.picture.is_invalid()) {
             let _ = DeleteObject(r.picture.into());
         }
-        if in_page {
+        let picked = (picked.0 as usize).checked_sub(1).filter(|i| *i < events.len()).map(|i| events.swap_remove(i));
+        // a box of ours takes the keyboard itself, and would close again when the page gets it
+        if in_page && !matches!(picked, Some(Ev::Sound(volume::Input::Open) | Ev::Do(Action::DarkMenu | Action::Extensions))) {
             push(Ev::Do(Action::FocusPage));
         }
-        if let Some(i) = (picked.0 as usize).checked_sub(1).filter(|i| *i < events.len()) {
-            push(events.swap_remove(i));
+        if let Some(ev) = picked {
+            push(ev);
         }
     }
 }

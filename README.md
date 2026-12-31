@@ -67,6 +67,8 @@ options, switch it off and on, and remove it. The extensions page does the same,
 folder. An extension without an icon that can be drawn (SVG can't) has a puzzle piece. In a narrow window the icons that
 don't fit stay in the list.
 
+A window can be as narrow as a chat, 300 pixels. The buttons that have no room then are in the main menu.
+
 WebView2 runs the extensions but offers less than Chrome does:
 
 - No numbers on the icons. Extensions that only react to a click on their icon can't be started.

@@ -1181,6 +1181,8 @@ impl App {
 
     fn show_drops(&mut self, rows: Vec<Row>) {
         let Some(f) = self.rect_of(Part::Address).filter(|_| !rows.is_empty()) else { return self.hide_drops() };
+        // under a short address bar it takes the whole width
+        let f = if f.right - f.left < self.px(360) { RECT { left: self.px(6), right: self.client().right - self.px(6), ..f } } else { f };
         self.drops = rows;
         self.repaint_site();
         fill_box(self.drop, &self.drops);

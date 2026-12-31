@@ -281,6 +281,18 @@ impl App {
             m.extend([with(icons::RELOAD, act(Action::NewEngine, "Restart pages with the newer engine")), Line]);
         }
         m.extend([c(Action::NewTab), c(Action::NewWindow), c(Action::PrivateWindow), if self.store.private { act(Action::NormalWindow, "New normal window") } else { c(Action::Reopen) }, Line]);
+        // what a narrow toolbar has no room for and isn't further down
+        let gone = |part| self.wants(part) && self.rect_of(part).is_none();
+        let web = self.front().is_some_and(|t| t.kind == Kind::Web);
+        if self.bars() {
+            m.extend((web && gone(Part::Forward)).then(|| c(Action::Forward)));
+            m.extend((self.on(Setting::HomeButton) && gone(Part::Home)).then(|| c(Action::Home)));
+            m.extend(gone(Part::Extensions).then(|| with(icons::PUZZLE, act(Action::Extensions, "Extensions"))));
+            m.extend((web && gone(Part::Shield)).then(|| with(icons::SAFE, act(Action::ShieldMenu, "Ad blocking"))));
+            m.extend((self.tabs.iter().any(|t| t.kind == Kind::Web) && gone(Part::Sound)).then(|| with(icons::SPEAKER, Do(Ev::Sound(volume::Input::Open), "Volume".into()))));
+            m.extend((web && gone(Part::Dark)).then(|| with(icons::MOON, act(Action::DarkMenu, "Lighting"))));
+            m.push(Line);
+        }
         m.push(more(icons::BOOKMARK, "Bookmarks", vec![
             if marked { self.cmd_as(Action::Star, "Remove bookmark") } else { c(Action::Star) }, c(Action::Later), c(Action::KeepCopy), c(Action::StarAll), Line,
             Do(Ev::OpenFolder(LATER.into()), format!("Read later ({later})")), self.cmd_as(Action::Bookmarks, "All bookmarks"), Line,
@@ -310,7 +322,7 @@ impl App {
             m.push(more(icons::CODE, "Developer", vec![c(Action::DevTools), c(Action::Source), c(Action::EngineTasks)]));
         }
         m.extend([Line, c(Action::Palette), c(Action::Help), c(Action::Settings), c(Action::Quit)]);
-        self.menu_under(Part::Menu, true, m);
+        self.menu_under(Part::Menu, true, tidy(m));
     }
 
     /// Right-click, or the Menu key, on a part of the window.

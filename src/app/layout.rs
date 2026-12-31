@@ -21,6 +21,15 @@ fn window_of(sizes: &[i32], keep: Option<usize>, first: usize, room: i32) -> (us
     (first, fit(first))
 }
 
+/// The buttons that go first when the toolbar is too narrow for all of them. The main menu has them then.
+const SPARE: [Part; 8] = [Part::Star, Part::Dark, Part::Downloads, Part::Sound, Part::Forward, Part::Home, Part::Shield, Part::Extensions];
+
+/// How many of those have to go. `free` is what the address would have with all of them, `least` what it needs.
+fn spared(widths: [i32; 8], free: i32, least: i32) -> usize {
+    let mut free = free;
+    widths.iter().take_while(|w| { let more = free < least; free += **w; more }).count()
+}
+
 /// How far the first section is below the toolbar, under the title of the Settings page.
 const MENU_TOP: i32 = 76;
 
@@ -84,6 +93,26 @@ impl App {
 
     pub(super) fn narrow(&self) -> bool {
         self.client().right < self.px(720) || match self.setting(Setting::SideSmall) { 0 => false, 1 => true, _ => !self.side_open }
+    }
+
+    /// Only wide enough for something like a chat beside another window.
+    pub(super) fn slim(&self) -> bool {
+        self.client().right < self.px(460)
+    }
+
+    pub fn needs_width(&self) -> bool {
+        self.on(Setting::Side) && !self.bare
+    }
+
+    /// Tabs that go to the side of a window that is too narrow for that.
+    pub(super) fn widen(&self) {
+        let mut r = RECT::default();
+        unsafe {
+            let still = self.restore.is_some() || self.minimised() || IsZoomed(self.hwnd).as_bool();
+            if self.needs_width() && !still && GetWindowRect(self.hwnd, &mut r).is_ok() && r.right - r.left < self.px(436) {
+                let _ = SetWindowPos(self.hwnd, None, 0, 0, self.px(436), r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
     }
 
     /// The toolbar and the tabs are there. In full screen only while the mouse is at the top.
@@ -183,11 +212,12 @@ impl App {
     }
 
     /// The part of the items that fits, starting where the user left it.
-    fn shown_items(&self, items: &[Part], sizes: &[i32], room: i32) -> (usize, usize) {
+    /// `lost`: something else is left out already.
+    fn shown_items(&self, items: &[Part], sizes: &[i32], room: i32, lost: bool) -> (usize, usize) {
         let keep = items.iter().position(|p| *p == Part::Tab(self.active)).filter(|_| self.follow.get());
         let more = self.px(40);
         let mut out = window_of(sizes, keep, self.first_tab.get(), room);
-        if out.1 < items.len() {
+        if out.1 < items.len() || lost {
             out = window_of(sizes, keep, self.first_tab.get(), room - more); // room for "+12"
         }
         self.first_tab.set(out.0);
@@ -201,7 +231,7 @@ impl App {
 
     /// Room for the word "Private".
     pub(super) fn private_room(&self) -> i32 {
-        if !self.store.private { 0 } else { self.px(if self.client().right < self.px(700) { 36 } else { 84 }) }
+        if !self.store.private || self.slim() { 0 } else { self.px(if self.client().right < self.px(700) { 36 } else { 84 }) }
     }
 
     fn strip_parts(&self, out: &mut Vec<(Part, RECT)>, captions: i32) {
@@ -209,14 +239,22 @@ impl App {
         let (top, mid) = (p(if compact { 4 } else { 6 }), p(if compact { 18 } else { 22 }));
         let small = |right: i32| RECT { left: right - p(20), top: mid - p(10), right, bottom: mid + p(10) };
         let mut x = p(8);
-        if self.has_mates() {
+        if self.has_mates() && !self.slim() {
             let w = (self.width_of(&self.name, self.tab) + p(30)).min(p(140));
             out.push((Part::Space, RECT { left: x, top: mid - p(12), right: x + w, bottom: mid + p(12) }));
             x += w + p(8);
         }
-        let from = x;
+        let search = !self.on(Setting::HideSearch) && !self.slim();
+        // always a bit of window left to drag it by, however many tabs there are
+        let end = captions - if search { p(36) } else { 0 } - self.private_room() - p(if self.slim() { 24 } else { 44 });
+        let (from, mut lost) = (x, 0);
         for (i, t) in self.tabs.iter().enumerate().take_while(|(_, t)| t.pinned) {
             let w = p(if t.sound.shows() { 60 } else { 40 });
+            // with room behind them for one tab and the number of the others
+            if x + w > end - p(36 + 130) && i != self.active {
+                lost += 1;
+                continue;
+            }
             out.push((Part::Tab(i), RECT { left: x, top, right: x + w, bottom }));
             if t.sound.shows() {
                 out.push((Part::Mute(i), small(x + p(54))));
@@ -224,9 +262,6 @@ impl App {
             x += w;
         }
         x += if x > from { p(8) } else { 0 };
-        let search = !self.on(Setting::HideSearch);
-        // always a bit of window left to drag it by, however many tabs there are
-        let end = captions - if search { p(36) } else { 0 } - self.private_room() - p(44);
         let room = end - p(36) - x;
         let items = self.strip_items();
         let chips: Vec<i32> = items.iter().map(|i| match i {
@@ -234,9 +269,9 @@ impl App {
             _ => 0,
         }).collect();
         let n = chips.iter().filter(|w| **w == 0).count() as i32;
-        let tw = self.tab_width.get().unwrap_or(((room - chips.iter().sum::<i32>()) / n.max(1)).clamp(p([40, 90, 140, 220][self.setting(Setting::TabSize).min(3)]), p(220)));
+        let tw = self.tab_width.get().unwrap_or(((room - chips.iter().sum::<i32>()) / n.max(1)).clamp(p([40, 90, 140, 220][self.setting(Setting::TabSize).min(3)]).min(room - p(40)).max(p(40)), p(220)));
         let sizes: Vec<i32> = chips.iter().map(|w| if *w > 0 { *w } else { tw }).collect();
-        let (first, shown) = self.shown_items(&items, &sizes, room);
+        let (first, shown) = self.shown_items(&items, &sizes, room, lost > 0);
         for (part, w) in items.iter().zip(&sizes).skip(first).take(shown) {
             match *part {
                 Part::Tab(i) => {
@@ -253,7 +288,7 @@ impl App {
             }
             x += w;
         }
-        let hidden = Self::left_out(&items, (first, shown));
+        let hidden = Self::left_out(&items, (first, shown)) + lost;
         if hidden > 0 {
             out.push((Part::Hidden(hidden), RECT { left: x, top: mid - p(12), right: x + p(38), bottom: mid + p(12) }));
             x += p(40);
@@ -273,7 +308,7 @@ impl App {
     /// not where it would leave no room for the name.
     pub(super) fn has_cross(&self, i: usize, w: i32) -> bool {
         let (front, over) = (i == self.active, self.over_tab(i));
-        !self.on(Setting::HideCross) && if self.on(Setting::Side) { front || over } else { front && w > self.px(44) || over && w > self.px(80) }
+        !self.on(Setting::HideCross) && if self.on(Setting::Side) { front || over } else { front && w > self.px(if self.slim() { 54 } else { 44 }) || over && w > self.px(80) }
     }
 
     /// How many pages this one was opened from, one after the other, are still there.
@@ -316,7 +351,7 @@ impl App {
         y += (pins + line - 1) / line * p(40);
         let items = self.strip_items();
         let sizes = vec![row; items.len()];
-        let (first, shown) = self.shown_items(&items, &sizes, bottom - p(4) - y);
+        let (first, shown) = self.shown_items(&items, &sizes, bottom - p(4) - y, false);
         for part in items.iter().skip(first).take(shown) {
             let deep = if let (Part::Tab(i), true) = (*part, self.on(Setting::Tree) && !narrow) { self.depth(i) * p(12) } else { 0 };
             let r = RECT { left: p(8) + deep, top: y, right: w - p(8), bottom: y + row - p(2) };
@@ -415,18 +450,13 @@ impl App {
             let button = |x: i32, w: i32| RECT { left: x, top: p(2), right: x + w, bottom: strip - p(2) };
             out.extend([(Part::Back, button(p(4), p(34))), (Part::Reload, button(p(40), p(34))), (Part::Menu, button(captions - p(36), p(34)))]);
             if tab.is_site() {
-                out.push((Part::Site, button(p(76), p(if self.warns(tab) { 112 } else { 28 }))));
+                out.push((Part::Site, button(p(76), p(if self.warns(tab) && !self.slim() { 112 } else { 28 }))));
             }
             return out;
         }
         if side { self.side_parts(&mut out, bar, all.bottom) } else { self.strip_parts(&mut out, captions) }
         let gap = p(if compact { 2 } else { 4 });
         let button = |x: i32, w: i32| RECT { left: x, top: strip + gap, right: x + w, bottom: bar - gap };
-        let mut left = p(6);
-        for part in [Part::Back, Part::Forward, Part::Reload].into_iter().chain(self.on(Setting::HomeButton).then_some(Part::Home)) {
-            out.push((part, button(left, p(34))));
-            left += p(36);
-        }
         // from the right; with the tabs at the side there has to be a bit of window left to drag it by
         let web = tab.kind == Kind::Web;
         let mut right = if side { captions - p(48) } else { w - p(6) };
@@ -441,6 +471,17 @@ impl App {
             buttons.push((Part::Sound, 34)); // for the sound of the other tabs
         }
         buttons.retain(|b| self.wants(b.0));
+        let mut first: Vec<Part> = [Part::Back, Part::Forward, Part::Reload].into_iter().chain(self.on(Setting::HomeButton).then_some(Part::Home)).collect();
+        let widths = SPARE.map(|s| buttons.iter().find(|b| b.0 == s).map_or(if first.contains(&s) { p(36) } else { 0 }, |b| p(b.1) + p(2)));
+        let free = right - p(6 + 4 + 4) - p(36) * first.len() as i32 - buttons.iter().map(|b| p(b.1) + p(2)).sum::<i32>();
+        let gone = &SPARE[..spared(widths, free, p(130))];
+        first.retain(|f| !gone.contains(f));
+        buttons.retain(|b| !gone.contains(&b.0));
+        let mut left = p(6);
+        for part in first {
+            out.push((part, button(left, p(34))));
+            left += p(36);
+        }
         // the icons of extensions only take what the address can spare. The rest is in the list under the button
         let taken: i32 = buttons.iter().map(|b| p(b.1) + p(2)).sum();
         let fit = (right - taken - left - p(8 + 240)).max(0) / p(36);
@@ -454,15 +495,16 @@ impl App {
         }
         let f = RECT { left: left + p(4), top: strip + p(5), right: (right - p(4)).max(left + p(60)), bottom: bar - p(5) };
         out.push((Part::Address, f));
+        let long = f.right - f.left;
         if tab.is_site() {
-            out.push((Part::Site, RECT { left: f.left + p(4), right: f.left + p(if self.warns(tab) { 116 } else { 32 }), top: f.top + p(1), bottom: f.bottom - p(1) }));
+            out.push((Part::Site, RECT { left: f.left + p(4), right: f.left + p(if self.warns(tab) && long > p(240) { 116 } else { 32 }), top: f.top + p(1), bottom: f.bottom - p(1) }));
         }
         let mut right = f.right - p(6);
-        if tab.is_site() && self.wants(Part::Copy) {
+        if tab.is_site() && long > p(180) && self.wants(Part::Copy) {
             out.push((Part::Copy, RECT { left: right - p(30), right, top: f.top + p(1), bottom: f.bottom - p(1) }));
             right -= p(32);
         }
-        if web && (tab.zoom - 1.).abs() > 0.004 {
+        if web && long > p(180) && (tab.zoom - 1.).abs() > 0.004 {
             out.push((Part::Zoom, RECT { left: right - p(48), right, top: f.top + p(1), bottom: f.bottom - p(1) }));
             right -= p(52);
         }
@@ -1176,5 +1218,15 @@ mod tests {
         assert_eq!(window_of(&w(20), None, 99, 80), (12, 8)); // scrolled to the end
         assert_eq!(window_of(&[30, 10, 10, 30], Some(3), 0, 50), (1, 3));
         assert_eq!(window_of(&[], None, 0, 50), (0, 0));
+    }
+
+    #[test]
+    fn a_narrow_toolbar_keeps_its_address() {
+        let widths = [36, 36, 0, 36, 36, 0, 54, 36]; // no downloads and no home button
+        assert_eq!(spared(widths, 130, 130), 0);
+        assert_eq!(spared(widths, 129, 130), 1);
+        assert_eq!(spared(widths, 60, 130), 2);
+        assert_eq!(spared(widths, 40, 130), 4);
+        assert_eq!(spared(widths, -500, 130), 8);
     }
 }

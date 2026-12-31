@@ -1072,8 +1072,13 @@ impl Page {
                     return args.SetHandled(true);
                 }
                 let down = |k: VIRTUAL_KEY| GetKeyState(k.0 as i32) < 0;
-                if let Some(a) = shortcut(VIRTUAL_KEY(vk as u16), down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU)) {
+                let (key, ctrl, shift, alt) = (VIRTUAL_KEY(vk as u16), down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU));
+                if let Some(a) = shortcut(key, ctrl, shift, alt) {
                     if !is_panel(id) && page_first(a) && option(|o| o.site_keys) {
+                        // the engine opens its find bar for these itself; doing it again takes the keyboard out of the bar
+                        if a == Action::Find && matches!((key, ctrl, shift, alt), (VK_F, true, false, false) | (VK_F3, false, false, false)) {
+                            return Ok(());
+                        }
                         push(Ev::OfferKey(id, a));
                     } else {
                         args.SetHandled(true)?;
@@ -1321,7 +1326,9 @@ impl Page {
         let open = || -> Result<()> {
             unsafe {
                 let options = env.cast::<ICoreWebView2Environment15>()?.CreateFindOptions()?;
-                self.wv.cast::<ICoreWebView2_28>()?.Find()?.Start(&options, &FindStartCompletedHandler::create(Box::new(|_| Ok(()))))
+                let find = self.wv.cast::<ICoreWebView2_28>()?.Find()?;
+                find.Stop()?; // a bar that is open already would not get the keyboard
+                find.Start(&options, &FindStartCompletedHandler::create(Box::new(|_| Ok(()))))
             }
         };
         let _ = open();

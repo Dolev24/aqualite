@@ -322,7 +322,7 @@ impl App {
         fill(dc, all, th.bar);
         if self.bars() {
             fill(dc, self.strip_area(), strip);
-            if self.store.private && !self.on(Setting::Side) && !self.bare {
+            if self.store.private && !self.on(Setting::Side) && !self.bare && !self.slim() {
                 let (right, w) = (all.right - p(46) * 3 - p(36), self.private_room());
                 self.icon(dc, icons::EYE_OFF, th.text, RECT { left: right - w, right: right - w + p(28), top: 0, bottom: self.strip_h() });
                 if w > p(40) {
@@ -483,7 +483,7 @@ impl App {
                 let color = if warn { th.text } else { th.dim };
                 let which = if warn { icons::WARNING } else if self.typing() || self.words_of(&tab.url).is_some() { icons::SEARCH } else if tab.url.starts_with("http") { icons::SLIDERS } else { icons::FILE };
                 self.icon(dc, which, color, RECT { right: r.left + p(28), ..r });
-                if warn {
+                if warn && r.right - r.left > p(40) {
                     self.label(dc, "Not secure", self.tab, color, RECT { left: r.left + p(28), right: r.right - p(4), ..r }, DT_LEFT);
                 }
             }
@@ -591,8 +591,7 @@ impl App {
         let (th, p, t) = (self.theme, |v| self.px(v), &self.tabs[i]);
         let over = |i: usize| self.over_tab(i);
         let (front, side) = (i == self.active, self.on(Setting::Side));
-        let same = |h: usize| h != i && t.is_site() && self.tabs.get(h).is_some_and(|o| o.url == t.url);
-        let joined = self.beside().contains(&t.id) && !front || self.picked.contains(&t.id) || matches!(self.hover, Some(Part::Tab(h)) if same(h));
+        let joined = self.beside().contains(&t.id) && !front || self.picked.contains(&t.id);
         let hue = self.groups.iter().find(|g| g.id == t.group).map(|g| th.hue(g.hue));
         if side {
             if front || joined {

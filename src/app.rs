@@ -930,6 +930,7 @@ impl App {
         for i in 0..self.tabs.len() {
             self.fit_site(self.tabs[i].id);
         }
+        self.widen();
         self.layout();
     }
 

@@ -29,7 +29,10 @@ impl Split {
 
     /// Where each of them goes, and the lines between them, which can be dragged.
     fn cut(&self, all: RECT, line: i32, gap: i32, least: (i32, i32)) -> (Vec<RECT>, Vec<(Part, RECT)>) {
-        let at = |from: i32, to: i32, share: u16, least: i32| from + ((to - from) * share as i32 / 1000).clamp(least, (to - from - least - line).max(least));
+        let at = |from: i32, to: i32, share: u16, least: i32| {
+            let least = least.min((to - from - line) / 2).max(0); // in a narrow window each has half
+            from + ((to - from) * share as i32 / 1000).clamp(least, (to - from - least - line).max(least))
+        };
         let (x, y) = (at(all.left, all.right, self.wide, least.0), at(all.top, all.bottom, self.tall, least.1));
         let all = RECT { top: all.top + gap, ..all }; // for the line that shows which one is in use
         let (left, right) = (RECT { right: x, ..all }, RECT { left: x + line, ..all });

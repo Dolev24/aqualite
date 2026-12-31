@@ -5,6 +5,7 @@ use crate::{frames::{push_to, top}, sound::{Meter, name_sessions, shown}};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 
 pub enum Input {
+    Open,
     Playing(u32, bool),
     /// Whether everything a tab plays refuses to go above 100%.
     Limited(u32, bool),
@@ -254,6 +255,7 @@ impl App {
                 }
                 frames::push_others(|| Ev::Sound(Input::Changed));
             }
+            Input::Open => self.open_sound(),
             Input::Close => drop(self.close_sound()),
             _ if !self.sound.open => {}
             Input::Tick => {
@@ -276,7 +278,7 @@ impl App {
                 let on_title = p.y < self.sound_rect(i).top + self.px(10) + self.tx(20);
                 match p.x {
                     _ if id == ALL => self.widen_sound(),
-                    x if on_title && x >= self.px(WIDE - 64) => set(id, Change::To(100)), // the number
+                    x if on_title && x >= self.sound_wide() - self.px(64) => set(id, Change::To(100)), // the number
                     _ if on_title => {}
                     x if x < self.px(40) => set(id, Change::Toggle),
                     x => {
@@ -494,6 +496,10 @@ impl App {
         self.tx(20) + self.px(36)
     }
 
+    fn sound_wide(&self) -> i32 {
+        self.px(WIDE).min(self.client().right - self.px(32))
+    }
+
     fn sound_rect(&self, i: usize) -> RECT {
         let mut r = RECT::default();
         unsafe { SendMessageW(self.sound.popup, LB_GETITEMRECT, Some(WPARAM(i)), Some(LPARAM(&mut r as *mut _ as isize))) };
@@ -506,7 +512,8 @@ impl App {
 
     /// Up to date and in its place, if it is open.
     fn show_sound(&mut self) {
-        let Some(b) = self.rect_of(Part::Sound).filter(|_| self.sound.open) else { return };
+        // a narrow toolbar has no such button
+        let Some(b) = self.rect_of(Part::Sound).or(self.rect_of(Part::Menu)).filter(|_| self.sound.open) else { return };
         // a tab can close while it is listed
         let mut rows = std::mem::take(&mut self.sound.rows);
         let mut texts = vec![];
@@ -525,7 +532,7 @@ impl App {
         self.sound.rows = rows;
         self.sound.at = self.sound.at.min(texts.len().saturating_sub(1));
         let high: Vec<i32> = (0..texts.len()).map(|i| self.row_high(i)).collect();
-        let (h, w, room) = (self.sound.popup, self.px(WIDE), self.client().bottom - b.bottom - self.px(16));
+        let (h, w, room) = (self.sound.popup, self.sound_wide(), self.client().bottom - b.bottom - self.px(16));
         let (all, other) = (high.iter().sum::<i32>(), self.tab_high());
         // whole rows of the other tabs, so that none is cut off at the end of the list
         let (tall, bar) = if all <= room { (all, 0) } else { ((room / other).max(2) * other, unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(self.hwnd)) }) };
@@ -556,7 +563,7 @@ impl App {
                 }
                 self.sound.texts = texts;
             }
-            let _ = SetWindowPos(h, Some(HWND_TOP), b.right - w - bar, b.bottom + self.px(8), w + bar, tall, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(h, Some(HWND_TOP), (b.right - w - bar).max(self.px(8)), b.bottom + self.px(8), w + bar, tall, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             if std::mem::replace(&mut self.sound.size, (w, tall)) != (w, tall) {
                 // Windows owns the region from here on
                 SetWindowRgn(h, Some(CreateRoundRectRgn(0, 0, w + bar + 1, tall + 1, self.px(20), self.px(20))), true);
@@ -586,7 +593,7 @@ impl App {
 
     /// Where the middle of the slider's handle is at 0% and at 800%.
     fn slider(&self) -> (i32, i32) {
-        (self.px(51), self.px(WIDE - 22))
+        (self.px(51), self.sound_wide() - self.px(22))
     }
 
     /// False if `d` belongs to another list box.

@@ -794,10 +794,11 @@ impl App {
         if let Some(d) = &mut self.drag {
             d.over = (grouping && !there).then_some(goal);
         }
-        self.hover = Some(Part::Tab(if there { from } else { to }));
         if there {
             if let [_] = ids[..] { self.move_tab(from, to) } else { self.move_block(&ids, to, behind) }
         }
+        // another one only lights up when letting go would make a group with it
+        self.hover = if grouping && !there { Some(Part::Tab(to)) } else { self.held().map(|h| h.0) };
         true
     }
 
@@ -822,8 +823,7 @@ impl App {
         let end = parts.iter().filter(|x| !self.on(Setting::Side) && matches!(x.0, Part::Search | Part::Min)).map(|x| x.1.left).min().unwrap_or(area.right);
         let by = |go: bool, to: i32, from: i32, low: i32, high: i32| if go { to.min(high).max(low) - from } else { 0 };
         let x = by(along_x, d.at.x - d.grip.x, r.left, area.left, end - (r.right - r.left));
-        // on top it also goes up and down with the mouse, until it comes loose
-        let y = if along_y { by(true, d.at.y - d.grip.y, r.top, area.top, area.bottom - (r.bottom - r.top)) } else { d.at.y - d.grip.y - r.top };
+        let y = by(along_y, d.at.y - d.grip.y, r.top, area.top, area.bottom - (r.bottom - r.top));
         let (held, mut rest): (Vec<_>, Vec<_>) = std::mem::take(parts).into_iter().partition(|(part, _)| match *part {
             Part::Tab(i) | Part::CloseTab(i) | Part::Mute(i) => d.ids.contains(&self.tabs[i].id),
             part => part == own,
@@ -914,8 +914,9 @@ impl App {
         self.drag.as_ref().is_some_and(|d| d.moved) || self.drop_state.held.as_ref().is_some_and(|h| h.moved)
     }
 
+    /// A tab stays in its row until the mouse is clearly away from it: about as far as the toolbar is high.
     fn near_strip(&self, p: POINT) -> bool {
-        let (r, more) = (self.strip_area(), self.px(8));
+        let (r, more) = (self.strip_area(), self.px(40));
         p.x > r.left - more && p.x < r.right + more && p.y > r.top - more && p.y < r.bottom + more
     }
 

@@ -321,7 +321,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_SETTINGCHANGE => push(Ev::Theme),
             WM_GETMINMAXINFO => {
                 let dpi = GetDpiForWindow(hwnd) as i32;
-                (*(lp.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 480 * dpi / 96, y: 320 * dpi / 96 };
+                // with room for the frame; tabs at the side put the window buttons beside the toolbar, which takes more
+                let least = if read_at(hwnd, App::needs_width) == Some(true) { 436 } else { 316 };
+                (*(lp.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: least * dpi / 96, y: 320 * dpi / 96 };
             }
             // a button is filled with this before it is drawn, else in light grey; ours cover all of it
             WM_CTLCOLORBTN => return LRESULT(GetStockObject(NULL_BRUSH).0 as isize),
