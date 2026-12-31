@@ -73,14 +73,19 @@ def tab(n):
     return (8, 82 + 36 * n, 212, 82 + 36 * n + 34) if side else (8 + 220 * n, 6, 228 + 220 * n, 30)
 
 
+def at(pic, x, y):
+    """The colour at a place in the window."""
+    to = W.POINT(int(x * S), int(y * S))
+    u.MapWindowPoints(C.c_void_p(main), None, C.byref(to), 1)
+    w = W.RECT()
+    u.GetWindowRect(C.c_void_p(main), C.byref(w))
+    return pic.getpixel((to.x - w.left, to.y - w.top))
+
+
 def lit(pic, n):
     """The colour of a tab, beside its text."""
     r = tab(n)
-    at = W.POINT(int((r[2] - 30) * S), int((r[1] + 3) * S))
-    u.MapWindowPoints(C.c_void_p(main), None, C.byref(at), 1)
-    w = W.RECT()
-    u.GetWindowRect(C.c_void_p(main), C.byref(w))
-    return pic.getpixel((at.x - w.left, at.y - w.top))
+    return at(pic, r[2] - 30, r[1] + 3)
 
 
 p = start(size=(int(1280 * S), int(860 * S)))
@@ -92,6 +97,11 @@ try:
     time.sleep(1)
     mouse(640, 600)
     calm = picture('calm')
+    if not side:
+        # the row through the middle of the last tab, over its right edge: tab, line, strip
+        r = tab(3)
+        seen = [at(calm, x, (r[1] + r[3]) / 2) for x in (r[2] + n / 2 for n in range(-12, 8))]
+        check('a tab behind the others has an edge', len(set(seen)) > 1 and seen[-1] == seen[0], seen)
     mouse(tab(0)[0] + 60, (tab(0)[1] + tab(0)[3]) / 2)
     over = picture('over')
     check('the tab under the mouse lights up', lit(over, 0) != lit(calm, 0))

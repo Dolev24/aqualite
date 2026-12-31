@@ -606,20 +606,21 @@ impl App {
         } else {
             if front {
                 fill_round(dc, RECT { bottom: r.bottom + p(8), ..r }, p(8), th.bar);
+                feet(dc, r, p(8), th.bar);
                 if let Some(c) = hue {
                     fill_round(dc, RECT { left: r.left + p(10), right: r.right - p(10), top: r.top, bottom: r.top + p(2) }, p(1), c);
                 }
             } else if over(i) || joined {
-                fill_round(dc, RECT { bottom: r.bottom - p(3), ..r }, p(8), th.hover);
+                fill_round(dc, RECT { left: r.left + p(2), right: r.right - p(2), bottom: r.bottom - p(4), ..r }, p(8), th.hover);
             }
             if let Some(c) = hue.filter(|_| !front) {
                 fill(dc, RECT { top: r.bottom - p(2), ..r }, c);
             }
-            // between two tabs that are both just text
+            // where a tab ends that is just text, also after the last one; the active tab and the name of a group show it themselves
             let plain = |i: usize| i != self.active && !over(i);
-            if plain(i) && plain(i + 1) && self.tabs.get(i + 1).is_some_and(|n| n.group == t.group && n.pinned == t.pinned) {
+            if plain(i) && plain(i + 1) && !joined && self.tabs.get(i + 1).is_none_or(|n| n.group == 0 || n.group == t.group) {
                 let y = (r.top + r.bottom - p(16)) / 2;
-                fill(dc, RECT { left: r.right - 1, right: r.right, top: y, bottom: y + p(16) }, th.control);
+                fill(dc, RECT { left: r.right - p(1), right: r.right, top: y, bottom: y + p(16) }, mix(self.strip_colour(), th.text, 0.3));
             }
         }
         let w = r.right - r.left;
@@ -1044,6 +1045,31 @@ fn rounded(dc: HDC, r: RECT, radius: i32, draw: impl FnOnce(*mut GpGraphics, *mu
         GdipClosePathFigure(path);
         draw(g, path);
         GdipDeletePath(path);
+        GdipDeleteGraphics(g);
+    }
+}
+
+/// The curves at the foot of the active tab, to the left and the right of `r`, into the toolbar.
+fn feet(dc: HDC, r: RECT, radius: i32, color: u32) {
+    let s = cut(radius);
+    if s <= 0 {
+        return;
+    }
+    unsafe {
+        let (mut g, mut path, mut brush) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        GdipCreateFromHDC(dc, &mut g);
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        GdipCreateSolidFill(0xff000000 | color, &mut brush);
+        GdipCreatePath(FillModeAlternate, &mut path);
+        // each is the corner between the tab and the toolbar, without a quarter of a circle; one pixel into both, so no seam shows
+        for (x, circle, from, turn) in [(r.left + 1, r.left - 2 * s, 0., 90.), (r.right - 2, r.right - 1, 180., -90.)] {
+            GdipAddPathArcI(path, circle, r.bottom - 2 * s, 2 * s, 2 * s, from, turn);
+            GdipAddPathLine(path, x as f32, r.bottom as f32, x as f32, (r.bottom - s) as f32);
+            GdipClosePathFigure(path);
+        }
+        GdipFillPath(g, brush as _, path);
+        GdipDeletePath(path);
+        GdipDeleteBrush(brush as _);
         GdipDeleteGraphics(g);
     }
 }
