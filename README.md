@@ -35,6 +35,7 @@ about 10 MB. Pages are drawn by WebView2, the Chromium engine that comes with Wi
   to switch it on. A middle click on the moon switches this site.
   The page follows a slider while it moves, and a double-click sets it back. Hold the eye to see a page's own colours.
   Alt+Shift+D is for all websites, Alt+Shift+A for the one in front. Pop-ups of extensions keep their own colours.
+- **Copy without a right click.** A tiny button beside words you select with the mouse copies them. Can be switched off in Settings.
 - **Page tools:** reader view, read aloud, translate a whole page in place, also what loads later (on this PC, right-click the button for languages, or to always translate one), or the words you select (in a small box, on this PC, or with DeepL and your own key), QR code, screenshots of the screen or
   the whole page, save as PDF, small video window, video speed, allow copying, remove floating bars, old copies of
   missing pages.
@@ -147,6 +148,7 @@ A copy you build yourself looks for updates here too, and would be replaced by t
 | `src/dark.rs`, `src/dark/`, `src/app/dark.rs` | Lighting: the filter over pages, what Dark Reader does in the background, its own code for the pages and lists, the menu under the moon |
 | `darkreader/` | Makes `src/dark/` out of a newer version of Dark Reader. Not needed for building |
 | `src/cursor.rs`, `src/cursor.js` | The mouse cursors to choose from, for the window and for pages |
+| `src/copy.js` | The small copy button beside selected words |
 | `src/volume.js` | Runs in every page and scales what it plays |
 | `src/sound.rs` | How loud the browser is, as Windows measures it, and its name in the volume mixer |
 | `src/shield.rs`, `src/shield/` | Ad blocking |

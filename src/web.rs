@@ -113,6 +113,9 @@ addEventListener('copy',e=>{if(!String(getSelection()))setTimeout(()=>say('copie
 /// "/" looks for something on the page, unless it is typed in a field or the page uses it itself.
 const SLASH: &str = r#"addEventListener('keydown',e=>{const t=e.composedPath()[0];if(e.key=='/'&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.defaultPrevented&&!/^(input|textarea|select)$/i.test(t.tagName)&&!t.isContentEditable){e.preventDefault();say('find')}})"#;
 
+/// A small button that copies, beside words selected with the mouse.
+const COPY: &str = include_str!("copy.js");
+
 const FONTS: [&str; 5] = ["", "Segoe UI", "Verdana", "Georgia", "Comic Sans MS"];
 /// Not where letters stand for pictures, or have to line up.
 const FONT: &str = "{const s=new CSSStyleSheet;s.replaceSync(':not(i,:is(pre,code,kbd,samp),:is(pre,code,kbd,samp) *,svg *,math *,[class*=icon i],[class*=symbol i],[class*=fa-],[class*=glyph i]){font-family:\"FACE\",sans-serif!important}');document.adoptedStyleSheets.push(s)}";
@@ -146,6 +149,7 @@ pub struct Options {
     pub json: bool,
     pub guard: bool,
     pub slash: bool,
+    pub copy: bool,
     /// Place in `FONTS`.
     pub font: usize,
     pub hops: bool,
@@ -248,7 +252,7 @@ pub fn set_options(o: Options) -> u32 {
 fn prefs(o: &Options) -> String {
     let allowed = serde_json::Value::from(sites::with(|s| s.all(sites::POPUPS))).to_string();
     let parts = [(true, POPUPS.replace("SITES", &allowed)), (o.no_autoplay, NO_AUTOPLAY.replace("MARK", twitch::MARK)), (o.underline, UNDERLINE.into()),
-        (o.gpc, GPC.into()), (o.gestures, GESTURES.into()), (o.gestures, ROCKERS.into()), (o.letters, LETTERS.into()), (o.outline, OUTLINE.into()), (o.json, JSON.into()), (o.guard, GUARD.into()), (o.slash, SLASH.into()), (o.font > 0, FONT.replace("FACE", FONTS[o.font.min(FONTS.len() - 1)])), (o.blend, BLEND.replace("SEED", &(*SEED).to_string()))];
+        (o.gpc, GPC.into()), (o.gestures, GESTURES.into()), (o.gestures, ROCKERS.into()), (o.letters, LETTERS.into()), (o.outline, OUTLINE.into()), (o.json, JSON.into()), (o.guard, GUARD.into()), (o.slash, SLASH.into()), (o.copy, COPY.into()), (o.font > 0, FONT.replace("FACE", FONTS[o.font.min(FONTS.len() - 1)])), (o.blend, BLEND.replace("SEED", &(*SEED).to_string()))];
     let on: String = parts.into_iter().filter(|p| p.0).map(|p| format!("try{{{}}}catch{{}}\n", p.1)).collect();
     format!("(()=>{{const say=t=>window.chrome?.webview?.postMessage(t);\n{on}}})()")
 }

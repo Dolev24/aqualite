@@ -1,5 +1,5 @@
 // node js.mjs port address-start code   (code "type:words" types them as if with the keyboard, "right:x,y" is a right click, "move:x,y" puts the mouse there,
-// "click:x,y,middle,2" is a click of that button, with 2 for Ctrl and 8 for Shift)
+// "click:x,y,middle,2" is a click of that button, with 2 for Ctrl and 8 for Shift, "drag:x,y,x,y" holds the left one from the first place to the second)
 // node js.mjs port   takes [address-start, code] on each line and keeps the connection to the page open
 import { createInterface } from 'node:readline';
 const [port, only, once] = process.argv.slice(2);
@@ -28,6 +28,12 @@ async function run(part, code) {
   else if (code.startsWith('click:')) {
     const [x, y, button, modifiers] = code.slice(6).split(',');
     for (const type of ['mousePressed', 'mouseReleased']) send('Input.dispatchMouseEvent', { type, x: +x, y: +y, button, modifiers: +modifiers, clickCount: 1 });
+  }
+  else if (code.startsWith('drag:')) {
+    const [x, y, toX, toY] = code.slice(5).split(',').map(Number);
+    send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+    send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: toX, y: toY, button: 'left', buttons: 1 });
+    send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: toX, y: toY, button: 'left', clickCount: 1 });
   }
   else if (code.startsWith('type:')) send('Input.insertText', { text: code.slice(5) });
   else send('Runtime.evaluate', { expression: code, userGesture: true, awaitPromise: true, returnByValue: true });

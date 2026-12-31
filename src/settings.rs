@@ -4,7 +4,7 @@ use crate::app::{Action, AS_WINDOWS, HUES, THEMES};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Setting {
     Engine, PrivateEngine, Restore, HomeButton, Suggest, Ahead, Ask, SugTabs, SugMarks, SugPages, Copied, KeepWords,
-    Theme, Accent, Opacity, Corners, Cursor, CursorSize, CursorFade, Bar, BarLook, BarHome, Side, SideRight, SideWidth, SideSmall, Tree, HideSearch, Compact, Zoom, PageLook, Darken, FullAddress, Offers, FullBar, Underline, PageFont, Outline, Grey,
+    Theme, Accent, Opacity, Corners, Cursor, CursorSize, CursorFade, Bar, BarLook, BarHome, Side, SideRight, SideWidth, SideSmall, Tree, HideSearch, Compact, Zoom, PageLook, Darken, FullAddress, Offers, FullBar, Underline, PageFont, Outline, Grey, CopyIcon,
     Clock, Count, Top, TopRows, Recent, Water, Picture, Offline, MarkTiles,
     Next, OutNext, Jump, Behind, Twitch, Autoplay, AutoPip, LastUsed, KeepWindow, Popups, WheelTabs, ClickMute, TabSize, HideCross, DoubleClose, DropGroup, AutoGroup, Traces, AskClose,
     /// Not kept itself: fills in `Freeze` and `Close`.
@@ -183,7 +183,7 @@ const fn row(set: Setting, key: &'static str, start: usize, group: Group, name: 
 }
 
 /// In the order of `Setting`, which is also the order inside a group.
-pub const TABLE: [Info; 110] = [
+pub const TABLE: [Info; 111] = [
     row(Engine, "engine", 0, G::Engine, "Search engine", "For words typed in the address bar", "google duckduckgo bing startpage", Pick(ENGINE_NAMES)),
     row(PrivateEngine, "privateengine", 0, G::Engine, "Search engine in private windows", "The first choice uses the same one", "incognito", Pick(&["Same as normal", "DuckDuckGo", "Brave Search", "Startpage"])),
     row(Restore, "restore", 1, G::Start, "Reopen tabs at start", "They load when you click them", "session last time continue", Switch),
@@ -224,6 +224,7 @@ pub const TABLE: [Info; 110] = [
     row(PageFont, "pagefont", 0, G::Sites, "Font on all websites", "", "typeface reading dyslexia", Pick(&["The site's own", "Segoe UI", "Verdana", "Georgia", "Comic Sans"])),
     row(Outline, "outline", 0, G::Sites, "Bold line around the focus", "For moving through pages with the keyboard", "accessibility tab key outline", Switch),
     row(Grey, "grey", 0, G::Sites, "All websites in grey", "Without any colour", "filter grayscale black white", Switch),
+    row(CopyIcon, "copyicon", 1, G::Sites, "Copy button at selected text", "A small icon beside words you select", "clipboard select", Switch),
     row(Clock, "clock", 1, G::Home, "Clock and date", "At the top of the home page", "time new tab", Switch),
     row(Count, "count", 1, G::Home, "Blocked ads", "How many ads and trackers were stopped", "counter statistics new tab", Switch),
     row(Top, "top", 1, G::Home, "Most visited sites", "Tiles from your history", "speed dial new tab", Switch),

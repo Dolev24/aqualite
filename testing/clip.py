@@ -1,4 +1,4 @@
-"""python clip.py path\\to\\aqualite.exe   Copy, Paste, Cut and the ways to copy a link, in the right-click menu of a page.
+"""python clip.py path\\to\\aqualite.exe   Copy, Paste, Cut and the ways to copy a link, in the right-click menu of a page, and the copy button beside selected words.
 It runs on a window station of its own, which has its own clipboard: the one of the PC's user is never read or changed."""
 import ctypes as C, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
 from ctypes import wintypes as W
@@ -56,11 +56,21 @@ window.u.IsWindowVisible = lambda h: True  # on a station without a screen nothi
 WORDS, bad = 'Some words שלום & more', []
 
 
+PICK = '''<title>pick</title><script nonce=n>heard=[];for(const n of['pointerdown','mousedown','click'])document.addEventListener(n,e=>heard.push(n))</script>
+<body style="font:20px Arial;margin:10px"><p id=t><b>Bold</b> words here</p><button id=b>Button</button><p><textarea id=a rows=2 cols=40>in a field</textarea></p>
+<p><input id=p type=password value=secret></p><div id=s style="height:60px;overflow:auto"><div style="height:900px">other</div></div><iframe id=f src="/frame" width=400 height=90></iframe>
+<dialog id=d><p id=dt>In a dialog</p></dialog><div style="height:3000px"></div>'''
+
+
 class Site(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
+        if self.path in ('/pick', '/frame'):
+            self.send_header('Content-Security-Policy', "default-src 'none'; frame-src 'self'; script-src 'nonce-n'; style-src 'unsafe-inline'; require-trusted-types-for 'script'")  # as strict as pages get
         self.end_headers()
+        if self.path in ('/pick', '/frame'):
+            return self.wfile.write((PICK if self.path == '/pick' else '<body style="font:20px Arial;margin:0"><p id=t>In a frame</p>').encode())
         self.wfile.write(f'''<title>clip</title><body style="font:20px Arial"><p id=t>{WORDS.replace('&', '&amp;')}</p><p><a id=l href="{LINK}">A link</a></p>
             <textarea id=a rows=3 cols=40></textarea><p><input id=i></p><div id=e contenteditable style="border:1px solid;min-height:40px"></div>'''.encode())
 
@@ -185,7 +195,65 @@ try:
         board('')
         pick('#l', name)
         check(name, board(), want)
+    js(AT, "location='/pick'")
+    page = AT + 'pick'
+    assert until(lambda: js(page, 'document.readyState') == '"complete"', 20), 'the second page did not open'
+    time.sleep(.5)
+    # where the button is: in the page, or in its frame, whose own place comes on top
+    seen = lambda: json.loads(js(page, f"(()=>{{const f=document.querySelector('#f'),at=(d,x,y)=>[...d.querySelectorAll('[title=Copy]')].map(h=>h.getBoundingClientRect()).map(r=>[r.x+x+13,r.y+y+13,r.width]);const r=f.getBoundingClientRect();return [...at(document,0,0),...at(f.contentDocument,r.x+2,r.y+2)]}})()"))
+
+    def drag(on, inside=''):
+        x, y, w, h, fx, fy = json.loads(js(page, f"(()=>{{const f=document.querySelector('#f'),d={'f.contentDocument' if inside else 'document'},r=d.querySelector('{on}').getBoundingClientRect(),o={'f.getBoundingClientRect()' if inside else '{x:-2,y:-2}'};return [r.x,r.y,r.width,r.height,o.x+2,o.y+2]}})()"))
+        js(page, 'getSelection().removeAllRanges()')  # or it would move the words
+        js(page, f'drag:{x + fx + 1},{y + fy + min(h / 2, 14)},{x + fx + min(w, 300) - 3},{y + fy + min(h / 2, 14)}')
+        time.sleep(.25)
+        return seen()
+
+    def press(at):
+        js(page, f'click:{at[0]},{at[1]},left,0')
+        time.sleep(.25)
+
+    def copied(what, want, on, inside=''):
+        board('')
+        at = drag(on, inside)
+        check(f'{what}: one small button', [round(a[2]) for a in at], [26])
+        if at:
+            press(at[0])
+            check(f'{what}: copied', board(), want)
+
+    # its middle, from the top right corner of the words: 15 to the right, and 15 above them or 17 below
+    corner = lambda at: json.loads(js(page, f"(r=>[Math.round({at[0]}-r.right),Math.round(r.top-{at[1]}),Math.round({at[1]}-r.bottom)])(getSelection().getRangeAt(0).getBoundingClientRect())"))
+    check('no room above: below the words', corner(drag('#t')[0])[::2], [15, 17])
+    js(page, "document.body.style.paddingTop='60px'")
+    check('room above: at the top right', corner(drag('#t')[0])[:2], [15, 15])
+    js(page, 'heard.length=0')
+    copied('words', 'Bold words here', '#t')
+    check('the words stay selected', js(page, 'String(getSelection())'), '"Bold words here"')
+    check('the page hears only the drag', js(page, 'heard.filter(n=>n=="mousedown").length'), '1')
+    time.sleep(.9)
+    check('the button goes after copying', seen(), [])
+    b = json.loads(js(page, "(r=>[r.x+9,r.y+9])(document.querySelector('#b').getBoundingClientRect())"))
+    press(b)
+    check('a click with old words selected brings nothing', seen(), [])
+    copied('a field', 'in a field', '#a')
+    check('a password brings nothing', drag('#p'), [])
+    copied('a frame', 'In a frame', '#t', 'in it')
+    check('something else that scrolls leaves it', (len(drag('#t')), js(page, "document.querySelector('#s').scrollTop=50"), time.sleep(.3), len(seen())), (1, '50', None, 1))
+    js(page, 'scrollTo(0,40)')
+    time.sleep(.3)
+    check('scrolling the words takes it away', seen(), [])
+    js(page, "scrollTo(0,0);document.querySelector('#d').showModal()")
+    time.sleep(.3)
+    copied('a dialog', 'In a dialog', '#dt')
+    check('the dialog stays open', js(page, "document.querySelector('#d').open"), 'true')
     check('it closes by itself', stop(p), 0)
+    with open(os.path.join(out, 'settings.txt'), 'a') as f:
+        f.write('copyicon\t0\n')
+    p = start(page)
+    assert until(lambda: js(page, 'document.readyState') == '"complete"', 20), 'the page did not open again'
+    time.sleep(1)
+    check('switched off: no button', (drag('#t'), js(page, 'String(getSelection())')), ([], '"Bold words here"'))
+    check('it closes by itself again', stop(p), 0)
 finally:
     if p.poll() is None:
         p.kill()
