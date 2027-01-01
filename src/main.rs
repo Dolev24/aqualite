@@ -859,11 +859,14 @@ fn main() -> Result<()> {
         update::tidy();
         let Some(hwnd) = app::open(HWND::default(), app.map_or_else(|| New::Start(what), New::App)) else { return Err(E_FAIL.into()) };
         drain();
+        // now, not when Windows finds the time: the jump list takes 50 ms, and the window would stand there empty
+        let _ = RedrawWindow(Some(hwnd), None, None, RDW_UPDATENOW | RDW_ALLCHILDREN);
         if !private {
             let _ = system::jump_list();
             system::restart_with_windows();
             push_to(hwnd, Ev::Started);
         }
+        app::animate(hwnd, true); // only now, when the window has been on the screen for a moment
 
         let mut msg = MSG::default();
         loop {

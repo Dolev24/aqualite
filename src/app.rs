@@ -38,7 +38,7 @@ pub use menus::{Item, engine_icon};
 pub use pages::now;
 pub use popup::{menu_idle, menu_letter, menu_news, show_menu};
 pub use {boxes::profile_name, privacy::locked};
-pub use several::{Between, New, between, landed, open, towed};
+pub use several::{Between, New, animate, between, landed, open, towed};
 pub use bar::News;
 pub use card::{Card, show_card};
 pub use {access::{answer, over}, drop::{Thing, accept, refuse}};

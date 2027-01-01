@@ -301,6 +301,13 @@ fn put(hwnd: HWND, r: RECT) -> bool {
     unsafe { r.right - r.left >= 200 && r.bottom - r.top >= 200 && !MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_invalid() && SetWindowPlacement(hwnd, &at).is_ok() }
 }
 
+/// Whether Windows moves this window in pictures when it is shown, made large or put away.
+pub fn animate(hwnd: HWND, on: bool) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
+    let off = windows::core::BOOL::from(!on);
+    let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as _, 4) };
+}
+
 /// Open a window. `from` is the one it was asked for in, if any.
 pub fn open(from: HWND, new: New) -> Option<HWND> {
     let Ok(hwnd) = crate::make_window(matches!(new, New::App(_) | New::Popup(Popup { full: false, .. }))) else {
@@ -336,6 +343,10 @@ pub fn open(from: HWND, new: New) -> Option<HWND> {
             (to.right, to.bottom) = (to.left + w, to.top + h);
         }
         put(hwnd, to);
+    }
+    // the program starts: at once in its place, not on the way there from its small one. `main` switches it back on
+    if how == SW_SHOWMAXIMIZED && from.is_invalid() && matches!(new, New::Start(_)) {
+        animate(hwnd, false);
     }
     let behind = matches!(new, New::Saved(_)) && !from.is_invalid();
     // a workspace stays out of sight, but only when another one of its desk is there to come back from
